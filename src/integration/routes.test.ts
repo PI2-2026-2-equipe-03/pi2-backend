@@ -50,6 +50,10 @@ async function account(name: string, phone: string) {
 }
 
 beforeAll(async () => {
+    // A suíte não depende do .env de dev: ambiente de teste fixo e sem credenciais reais do R2.
+    // Quem precisa de storage aplica o s3Env fictício e substitui as operações com vi.spyOn.
+    process.env.NODE_ENV = 'test'
+    clearS3Env()
     await new Promise<void>(resolve => mailReceiver.listen(0, '127.0.0.1', resolve))
     const address = mailReceiver.address() as { port: number }
     process.env.EMAIL_DELIVERY_URL = `http://127.0.0.1:${address.port}/deliver`
