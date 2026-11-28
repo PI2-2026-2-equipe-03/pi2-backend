@@ -3,7 +3,7 @@
 // O agente repete indefinidamente 409, 429 e 5xx; outros 4xx são tratados como definitivos.
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { HttpError, parse, uuid } from '../http/errors.js'
+import { arenaCode, HttpError, parse, uuid } from '../http/errors.js'
 import { assertAgentArena, requireAgent } from '../middlewares/require-agent.js'
 import type { Db } from '../repositories/errors.js'
 import { registrarGravacao } from '../repositories/recording-log.repository.js'
@@ -17,6 +17,7 @@ const RETENTION_MS = 168 * 3600_000
 const hidden = { schema: { hide: true } }
 
 const idParams = z.object({ id: uuid })
+const configParams = z.object({ code: arenaCode })
 const createSchema = z.object({
   id_quadra: uuid,
   pressed_at: z.iso.datetime({ offset: true, error: 'Informe pressed_at em ISO 8601' }),
@@ -73,11 +74,13 @@ export async function agentController(app: FastifyInstance) {
   app.addHook('preHandler', requireAgent)
 
   // Quadras disponíveis da arena com a câmera ativa (identificador = canal do DVR).
-  app.get('/agent/arenas/:id/config', hidden, async request => {
-    const { id } = parse(idParams, request.params)
-    assertAgentArena(request, id)
-    const arena = await app.pg.query('SELECT id_arena, nome FROM arena WHERE id_arena = $1', [id])
-    if (!arena.rowCount) throw new HttpError(404, 'Arena não encontrada', 'NOT_FOUND')
+  // A arena é identificada pelo código (ARENA-XXXX); o UUID fica restrito às junções internas.
+  app.get('/agent/arenas/:code/config', hidden, async request => {
+    const { code } = parse(configParams, request.params)
+    const arena = await app.pg.query('SELECT id_arena, codigo_arena, nome FROM arena WHERE codigo_arena = $1', [code])
+    const arenaId: string = arena.rows[0]?.id_arena ?? ''
+    // Código inexistente ou de outra arena: 403, sem revelar se o código existe.
+    assertAgentArena(request, arenaId)
     const { rows } = await app.pg.query(
       `SELECT q.id_quadra, q.nome, c.id_camera, c.identificador
          FROM quadra q
@@ -88,7 +91,7 @@ export async function agentController(app: FastifyInstance) {
          ) c ON true
         WHERE q.id_arena = $1 AND q.disponivel
         ORDER BY q.nome`,
-      [id],
+      [arenaId],
     )
     return {
       arena: arena.rows[0],
