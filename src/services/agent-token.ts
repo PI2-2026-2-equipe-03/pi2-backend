@@ -2,7 +2,7 @@ import type { Pool } from 'pg'
 import { generateAgentToken, hashAgentToken } from '../lib/agent-token.js'
 
 // Emissão do token do agente, compartilhada entre a rota do app (POST /arenas/:id/agent-token) e o script agent:token.
-export type IssuedAgentToken = { agentId: string; arenaId: string; arenaName: string; token: string; revokedAgents: number }
+export type IssuedAgentToken = { agentId: string; arenaId: string; arenaCode: string; arenaName: string; token: string; revokedAgents: number }
 
 export type IssueAgentTokenResult = { ok: true; issued: IssuedAgentToken } | { ok: false; reason: 'arena_not_found' }
 
@@ -13,7 +13,7 @@ export async function issueAgentToken(pool: Pool, arenaId: string): Promise<Issu
   try {
     await client.query('BEGIN')
     // FOR UPDATE serializa emissões concorrentes para a mesma arena (só um agente ativo ao final).
-    const arena = await client.query('SELECT nome FROM arena WHERE id_arena = $1 FOR UPDATE', [arenaId])
+    const arena = await client.query('SELECT nome, codigo_arena FROM arena WHERE id_arena = $1 FOR UPDATE', [arenaId])
     if (!arena.rowCount) {
       await client.query('ROLLBACK')
       return { ok: false, reason: 'arena_not_found' }
@@ -27,7 +27,10 @@ export async function issueAgentToken(pool: Pool, arenaId: string): Promise<Issu
     await client.query('COMMIT')
     return {
       ok: true,
-      issued: { agentId: rows[0].id_agente, arenaId, arenaName: arena.rows[0].nome, token, revokedAgents: revoked.rowCount ?? 0 },
+      issued: {
+        agentId: rows[0].id_agente, arenaId, arenaCode: arena.rows[0].codigo_arena, arenaName: arena.rows[0].nome,
+        token, revokedAgents: revoked.rowCount ?? 0,
+      },
     }
   } catch (error) {
     await client.query('ROLLBACK')

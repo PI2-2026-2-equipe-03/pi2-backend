@@ -22,6 +22,7 @@ Os endpoints nativos `/api/auth/sign-up/email`, `/api/auth/sign-in/email`, `/api
 ## Rotas complementares
 
 - `GET /arenas?cidade=Fortaleza&q=Nome`: filtros textuais limitados a 100/150 caracteres.
+- `POST /arenas`: o banco gera o código único `ARENA-XXXX` (32 caracteres, sem `0`, `O`, `1` e `I`); em colisão, o cadastro tenta de novo até 5 vezes e, se não conseguir, retorna 409. O código é retornado em todas as rotas de arena e não é editável.
 - `GET /quadras?arenaId=UUID&disponivel=true`: UUID e booleano textual validados.
 - `GET /replays?city=Fortaleza&courtId=UUID&date=2026-10-20&time=14:15`: exige sessão; retorna somente vídeos disponíveis, com URL e ainda válidos. Datas de calendário e horários são validados antes do SQL.
 - `POST /auth/forgot-password`: `{ "email": "usuario@example.com" }`.

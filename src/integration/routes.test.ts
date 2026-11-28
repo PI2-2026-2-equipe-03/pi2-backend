@@ -151,6 +151,18 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         expect((await app.inject('/api/arenas?q[x]=foo')).statusCode).toBe(400)
         expect((await app.inject('/api/courts?disponivel=talvez')).statusCode).toBe(400)
     })
+    it('gera códigos de arena únicos no formato ARENA-XXXX e rejeita formatos inválidos', async () => {
+        const pattern = /^ARENA-[2-9A-HJ-NP-Z]{4}$/
+        const arenas = await app.inject('/api/arenas?q=B302')
+        expect(arenas.json().data[0].codigo).toMatch(pattern)
+        // Arenas do seed (preenchidas pela migração) e as criadas nos testes recebem código pelo DEFAULT.
+        const { rows } = await db.query('SELECT codigo_arena FROM arena')
+        expect(rows.every(row => pattern.test(row.codigo_arena))).toBe(true)
+        expect(new Set(rows.map(row => row.codigo_arena)).size).toBe(rows.length)
+        const generated = (await db.query('SELECT gerar_codigo_arena() AS codigo FROM generate_series(1, 2000)')).rows
+        expect(generated.every(row => pattern.test(row.codigo))).toBe(true)
+        await expect(db.query(`UPDATE arena SET codigo_arena='ARENA-0O1I' WHERE id_arena=$1`, [arenaId])).rejects.toMatchObject({ code: '23514' })
+    })
     it('métricas negam perfis indevidos e retornam agregações reais', async () => {
         expect((await app.inject({ url: '/api/admin/metrics', headers: bearer(manager.token) })).statusCode).toBe(403)
         expect((await app.inject({ url: '/api/manager/metrics', headers: bearer(user.token) })).statusCode).toBe(403)
@@ -703,7 +715,11 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
     let inactiveToken: string
     let agentCourtId: string
     let cameraId: string
+    let config: string
+    let otherConfig: string
     const agent = (value = token) => ({ authorization: `Bearer ${value}` })
+    const configUrl = async (id: string) =>
+        `/api/agent/arenas/${(await db.query('SELECT codigo_arena FROM arena WHERE id_arena=$1', [id])).rows[0].codigo_arena}/config`
 
     beforeAll(async () => {
         Object.assign(process.env, s3Env)
@@ -715,6 +731,7 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
             [arenaId, hashAgentToken(token), otherArenaId, hashAgentToken(otherToken), hashAgentToken(inactiveToken)])
         agentCourtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Agente') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
         cameraId = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'1') RETURNING id_camera`, [agentCourtId])).rows[0].id_camera
+        ;[config, otherConfig] = [await configUrl(arenaId), await configUrl(otherArenaId)]
     })
 
     afterAll(() => {
@@ -723,22 +740,33 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
     })
 
     it('rejeita token ausente, inválido ou inativo com 401 no formato de erro padrão', async () => {
-        const url = `/api/agent/arenas/${arenaId}/config`
         for (const headers of [{}, agent('token-invalido'), agent(inactiveToken)]) {
-            const response = await app.inject({ url, headers })
+            const response = await app.inject({ url: config, headers })
             expect(response.statusCode).toBe(401)
             expect(response.json().error.code).toBe('UNAUTHENTICATED')
         }
     })
 
     it('config lista quadras disponíveis com a câmera ativa e bloqueia outra arena', async () => {
-        const response = await app.inject({ url: `/api/agent/arenas/${arenaId}/config`, headers: agent() })
+        const response = await app.inject({ url: config, headers: agent() })
         expect(response.statusCode, response.body).toBe(200)
         const body = response.json()
-        expect(body.arena).toEqual({ id_arena: arenaId, nome: 'Arena B302' })
+        expect(body.arena).toEqual({ id_arena: arenaId, codigo_arena: expect.stringMatching(/^ARENA-[2-9A-HJ-NP-Z]{4}$/), nome: 'Arena B302' })
         expect(body.quadras.find((q: { id_quadra: string }) => q.id_quadra === agentCourtId).camera).toEqual({ id_camera: cameraId, identificador: '1' })
         expect((await db.query('SELECT ultimo_contato_em FROM agente WHERE id_arena=$1 AND ativo', [arenaId])).rows[0].ultimo_contato_em).not.toBeNull()
-        expect((await app.inject({ url: `/api/agent/arenas/${arenaId}/config`, headers: agent(otherToken) })).statusCode).toBe(403)
+        expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)
+    })
+
+    it('config identifica a arena só pelo código e não revela códigos de outras arenas', async () => {
+        // Código de outra arena ou inexistente: 403, sem revelar se o código existe.
+        expect((await app.inject({ url: otherConfig, headers: agent() })).statusCode).toBe(403)
+        expect((await app.inject({ url: '/api/agent/arenas/ARENA-ZZZZ/config', headers: agent() })).statusCode).toBe(403)
+        // O UUID deixa de identificar a arena; minúsculas e caracteres ambíguos (0, O, 1, I) não fazem parte do formato.
+        for (const invalid of [arenaId, 'arena-7k3p', 'ARENA-0O1I', 'ARENA-7K3']) {
+            const response = await app.inject({ url: `/api/agent/arenas/${invalid}/config`, headers: agent() })
+            expect(response.statusCode, invalid).toBe(400)
+            expect(response.json().error.code).toBe('VALIDATION_ERROR')
+        }
     })
 
     it('fluxo criar → upload-urls → complete publica o replay e isola outras arenas', async () => {
@@ -829,13 +857,13 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect(issued.statusCode, issued.body).toBe(201)
         expect(issued.headers['cache-control']).toBe('no-store')
         const body = issued.json()
-        expect(body).toEqual({ agentId: expect.any(String), arenaId, token: expect.any(String), revokedAgents: 1 })
+        const { codigo_arena } = (await db.query('SELECT codigo_arena FROM arena WHERE id_arena=$1', [arenaId])).rows[0]
+        expect(body).toEqual({ agentId: expect.any(String), arenaId, arenaCode: codigo_arena, token: expect.any(String), revokedAgents: 1 })
         const { hashAgentToken } = await import('../lib/agent-token.js')
         expect((await db.query('SELECT id_agente, ativo FROM agente WHERE token_hash=$1', [hashAgentToken(body.token)])).rows)
             .toEqual([{ id_agente: body.agentId, ativo: true }])
 
         // O token anterior deixa de valer, o novo já autentica e o agente da outra arena segue ativo.
-        const config = `/api/agent/arenas/${arenaId}/config`
         expect((await app.inject({ url: config, headers: agent() })).statusCode).toBe(401)
         expect((await app.inject({ url: config, headers: agent(body.token) })).statusCode).toBe(200)
         expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)

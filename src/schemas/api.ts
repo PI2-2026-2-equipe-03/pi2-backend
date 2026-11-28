@@ -72,6 +72,7 @@ export const cameraUpdateBodySchema = z.object({
 
 export const arenaSchema = z.object({
     id,
+    codigo: z.string(),
     clienteId: id,
     nome: z.string(),
     cidade: z.string(),
@@ -82,6 +83,7 @@ export const arenaParamsSchema = z.object({ id })
 export const agentTokenResponseSchema = z.object({
   agentId: id,
   arenaId: id,
+  arenaCode: z.string(),
   token: z.string(),
   revokedAgents: z.number(),
 })

@@ -19,6 +19,8 @@ export function parse<T>(schema: z.ZodType<T>, value: unknown, status = 400): T 
 
 // UUIDs sintéticos do seed também são aceitos; todos os parâmetros são vinculados no SQL.
 export const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'Informe um UUID válido')
+// Código da arena gerado pelo banco (gerar_codigo_arena): sem os caracteres ambíguos 0, O, 1 e I.
+export const arenaCode = z.string().regex(/^ARENA-[2-9A-HJ-NP-Z]{4}$/, 'Informe um código de arena válido (ARENA-XXXX)')
 export const replayParams = z.object({ id: uuid })
 export const strongPassword = z.string().min(8, 'Use no mínimo 8 caracteres').max(72, 'Use no máximo 72 caracteres')
     .regex(/[A-Z]/, 'Inclua uma letra maiúscula').regex(/[a-z]/, 'Inclua uma letra minúscula')
