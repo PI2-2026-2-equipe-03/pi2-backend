@@ -21,8 +21,8 @@ try {
     console.error(`Arena ${arenaId} não encontrada`)
     process.exitCode = 1
   } else {
-    const { agentId, arenaName, token, revokedAgents } = result.issued
-    console.log(`Agente ${agentId} criado para a arena "${arenaName}".`)
+    const { agentId, arenaCode, arenaName, token, revokedAgents } = result.issued
+    console.log(`Agente ${agentId} criado para a arena "${arenaName}" (${arenaCode}).`)
     if (revokedAgents) console.log(`${revokedAgents} agente(s) anterior(es) desativado(s).`)
     console.log('Token (exibido só agora; copie para agent_token no config.json do agente):')
     console.log(token)

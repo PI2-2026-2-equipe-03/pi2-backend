@@ -57,9 +57,9 @@ export async function managementController(app: FastifyInstance) {
         const { id } = parse(z.object({ id: uuid }), request.params)
         const result = await issueAgentToken(app.pg, id)
         if (!result.ok) throw new HttpError(404, 'Arena não encontrada', 'NOT_FOUND')
-        const { agentId, arenaId, token, revokedAgents } = result.issued
-        request.log.info({ agentId, arenaId, revokedAgents }, 'Token do agente gerado')
-        return reply.code(201).header('cache-control', 'no-store').send({ agentId, arenaId, token, revokedAgents })
+        const { agentId, arenaId, arenaCode, token, revokedAgents } = result.issued
+        request.log.info({ agentId, arenaId, arenaCode, revokedAgents }, 'Token do agente gerado')
+        return reply.code(201).header('cache-control', 'no-store').send({ agentId, arenaId, arenaCode, token, revokedAgents })
     })
 
     app.get('/manager/metrics', {
