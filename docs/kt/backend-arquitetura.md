@@ -544,11 +544,14 @@ docker compose exec backend npm run agent:token -- <id_arena>
 
 Para revogar um agente sem gerar outro token, é possível desativar o agente no banco, alterando o campo `agente.ativo` para `false`.
 
-Em bancos já existentes, deve-se verificar e aplicar a migração:
+Em bancos já existentes, deve-se verificar e aplicar as migrações:
 
 ```text
 src/db/init/013_agente.sql
+src/db/init/014_codigo_arena.sql
 ```
+
+A `014` cria o código legível da arena (`codigo_arena`, formato `ARENA-XXXX`), gerado pela função `gerar_codigo_arena()` no `DEFAULT` da coluna. É por ele, e não pelo UUID, que o agente identifica a arena em `GET /api/agent/arenas/{codigo}/config`. A autenticação continua sendo feita pelo token.
 
 O contrato detalhado está em:
 

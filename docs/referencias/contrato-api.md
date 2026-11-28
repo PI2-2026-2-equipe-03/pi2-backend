@@ -698,7 +698,7 @@ Rotas usadas pelo agente local (`agent-node`) instalado em cada arena. Os dados 
 
 | Método | Rota | Faz | Respostas |
 |---|---|---|---|
-| GET | `/api/agent/arenas/{id}/config` | Lista as quadras disponíveis da arena com a câmera ativa (`identificador` = canal do DVR) | `200`, `403`, `404` |
+| GET | `/api/agent/arenas/{codigo}/config` | Lista as quadras disponíveis da arena com a câmera ativa (`identificador` = canal do DVR). A arena é identificada pelo código `ARENA-XXXX` | `200`, `400`, `403` |
 | POST | `/api/agent/replays` | Cria o replay `pendente` com o horário do clique | `201` criado; `200` reenvio do mesmo clique; `400`; `403`; `404` quadra não encontrada; `422` quadra indisponível, intervalo de 10 s ou `pressed_at` fora da janela |
 | POST | `/api/agent/replays/{id}/upload-urls` | Gera URLs `PUT` pré-assinadas para o vídeo e a miniatura | `200`; `409` se não estiver `pendente` ou se expirou; `503` sem storage configurado |
 | POST | `/api/agent/replays/{id}/complete` | Confere o vídeo no R2, marca `disponivel` e grava metadados e log de gravação | `200` (idempotente); `409` vídeo ainda não chegou; `503` sem storage |
@@ -714,18 +714,21 @@ Sem corpo na entrada. Saída (`201`, com `Cache-Control: no-store`):
 {
   "agentId": "UUID",
   "arenaId": "UUID",
+  "arenaCode": "ARENA-7K3P",
   "token": "token opaco em base64url",
   "revokedAgents": 1
 }
 ```
 
-O `token` aparece só nesta resposta e deve ir para `agent_token` no `config.json` do agente. Erros: `400` com `id` inválido, `401` sem sessão, `403` com perfil diferente de administrador e `404` com arena inexistente.
+O `token` aparece só nesta resposta e deve ir para `agent_token` no `config.json` do agente. O `arenaCode` é o código legível da arena (`ARENA-XXXX`), que identifica a arena no agente. Erros: `400` com `id` inválido, `401` sem sessão, `403` com perfil diferente de administrador e `404` com arena inexistente.
 
-### GET /api/agent/arenas/{id}/config
+### GET /api/agent/arenas/{codigo}/config
+
+O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`, `1` e `I`), o mesmo `arenaCode` devolvido na geração do token. O UUID não é aceito. Formato inválido retorna `400`. Código de outra arena ou inexistente retorna `403`.
 
 ```json
 {
-  "arena": { "id_arena": "UUID", "nome": "Arena Exemplo" },
+  "arena": { "id_arena": "UUID", "codigo_arena": "ARENA-7K3P", "nome": "Arena Exemplo" },
   "quadras": [
     { "id_quadra": "UUID", "nome": "Quadra 1", "camera": { "id_camera": "UUID", "identificador": "1" } },
     { "id_quadra": "UUID", "nome": "Quadra 2", "camera": null }
