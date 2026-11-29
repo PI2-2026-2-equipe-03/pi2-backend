@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { docOnly } from "../schemas/doc-only.js";
-import { arenaSchema, arenasQuerySchema, data, errorSchema } from "../schemas/api.js";
+import { arenaSchema, arenasQuerySchema, data, paginatedData, errorSchema } from "../schemas/api.js";
 import { HttpError, parse, uuid } from "../http/errors.js";
 import { requireAuth } from "../middlewares/require-auth.js";
 import { requireRole } from "../middlewares/require-role.js";
@@ -50,42 +50,70 @@ export async function arenasController(app: FastifyInstance) {
             summary: "Listar arenas",
             querystring: arenasQuerySchema,
             response: {
-                200: data(z.array(arenaSchema)),
+                200: paginatedData(z.array(arenaSchema)),
                 400: errorSchema,
                 500: errorSchema,
             },
         },
     },
-        async (request, reply) => {
-            const { cidade, q } = parse(arenasQuerySchema, request.query)
+async (request, reply) => {
+                const { cidade, q, page, limit } = parse(arenasQuerySchema, request.query)
 
             const cidadeFiltro = cidade?.trim() || null;
             const nomeFiltro = q?.trim() || null;
+            const offset = (page - 1) * limit;
 
             try {
                 const result = await app.pg.query(
                     `
-          SELECT ${COLS}
-          FROM arena
-          WHERE
-            ($1::text IS NULL OR cidade ILIKE '%' || $1 || '%')
-            AND
-            ($2::text IS NULL OR nome ILIKE '%' || $2 || '%')
-          ORDER BY nome ASC, id_arena ASC
-          `,
-                    [cidadeFiltro, nomeFiltro]
+                    SELECT ${COLS}, COUNT(*) OVER() AS total
+                    FROM arena
+                    WHERE
+                        ($1::text IS NULL OR cidade ILIKE '%' || $1 || '%')
+                        AND
+                        ($2::text IS NULL OR nome ILIKE '%' || $2 || '%')
+                    ORDER BY nome ASC, id_arena ASC
+                    LIMIT $3 OFFSET $4
+                    `,
+                    [cidadeFiltro, nomeFiltro, limit, offset]
                 );
 
-                return reply.code(200).send({ data: result.rows });
+                let total = Number(result.rows[0]?.total ?? 0);
+
+                if (result.rows.length === 0) {
+                    const countResult = await app.pg.query(
+                        `
+                        SELECT COUNT(*) AS total
+                        FROM arena
+                        WHERE
+                            ($1::text IS NULL OR cidade ILIKE '%' || $1 || '%')
+                            AND
+                            ($2::text IS NULL OR nome ILIKE '%' || $2 || '%')
+                        `,
+                        [cidadeFiltro, nomeFiltro]
+                    );
+
+                    total = Number(countResult.rows[0]?.total ?? 0);
+                }
+
+                const rows = result.rows.map(({ total: _total, ...arena }) => arena);
+
+                return reply.code(200).send({
+                    data: rows,
+                    pagination: {
+                        total,
+                        totalPages: Math.ceil(total / limit),
+                        currentPage: page,
+                        limit,
+                    },
+                });
             } catch (error) {
                 request.log.error(error, "Erro ao listar arenas");
                 return reply.code(500).send({
                     error: { message: "Erro interno ao consultar arenas" },
                 });
             }
-        }
-    );
-
+        });
     r.get("/arenas/:id", {
         ...docOnly,
         schema: {

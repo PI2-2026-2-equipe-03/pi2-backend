@@ -9,6 +9,23 @@ export const errorSchema = z.object({
     error: z.object({ code: z.string().optional(), message: z.string() }),
 })
 export const data = <T extends z.ZodType>(s: T) => z.object({ data: s })
+export const paginationSchema = z.object({
+    total: z.number().int().nonnegative(),
+    totalPages: z.number().int().nonnegative(),
+    currentPage: z.number().int().positive(),
+    limit: z.number().int().positive(),
+})
+
+export const paginatedData = <T extends z.ZodType>(s: T) =>
+    z.object({
+        data: s,
+        pagination: paginationSchema,
+    })
+
+const paginationQuerySchema = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(10),
+})
 
 export const messageSchema = z.object({ message: z.string() })
 
@@ -44,9 +61,10 @@ export const replayDeleteBodySchema = z.object({
     reason: z.string().trim().min(3).max(500),
 }).strict()
 
-export const replayFiltersSchema = z.object({
+export const replayFiltersSchema = paginationQuerySchema.extend({
     courtId: id.optional(),
     city: z.string().trim().max(100).optional(),
+    courtName: z.string().trim().max(100).optional(),
     date: z.iso.date().optional(),
     time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
 }).strict()
@@ -87,7 +105,7 @@ export const agentTokenResponseSchema = z.object({
   token: z.string(),
   revokedAgents: z.number(),
 })
-export const arenasQuerySchema = z.object({
+export const arenasQuerySchema = paginationQuerySchema.extend({
     cidade: z.string().trim().max(100).optional(),
     q: z.string().trim().max(150).optional(),
 }).strict()

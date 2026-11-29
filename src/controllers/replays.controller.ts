@@ -6,7 +6,7 @@ import { HttpError, parse, replayParams, uuid } from '../http/errors.js'
 import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import { docOnly } from '../schemas/doc-only.js'
 import {
-    data, errorSchema, messageSchema, replayCreateBodySchema, replayDeleteBodySchema, replayDetailSchema,
+    data, paginatedData, errorSchema, messageSchema, replayCreateBodySchema, replayDeleteBodySchema, replayDetailSchema,
     replayDownloadSchema, replayFiltersSchema, replayListItemSchema, replaySchema,
 } from '../schemas/api.js'
 import { createReplay, REPLAY_FIELDS as fields, REPLAY_INTERVAL_SECONDS } from '../services/replay-creation.js'
@@ -14,12 +14,6 @@ import { toMediaUrl } from '../services/storage.js'
 
 const createSchema = z.object({ courtId: uuid }).strict()
 const deleteSchema = z.object({ reason: z.string().trim().min(3, 'Informe o motivo da exclusão (3 a 500 caracteres)').max(500) }).strict()
-const filtersSchema = z.object({
-    courtId: uuid.optional(),
-    city: z.string().trim().max(100).optional(),
-    date: z.iso.date({ error: 'Informe uma data válida no formato AAAA-MM-DD' }).optional(),
-    time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Informe um horário válido (HH:MM)').optional(),
-}).strict()
 
 export async function replaysController(app: FastifyInstance) {
     const r = app.withTypeProvider<ZodTypeProvider>()
@@ -57,22 +51,80 @@ export async function replaysController(app: FastifyInstance) {
         schema: {
             tags: ['replays'], summary: 'Listar replays disponíveis', security,
             querystring: replayFiltersSchema,
-            response: { 200: data(z.array(replayListItemSchema)), 400: errorSchema, 401: errorSchema },
+            response: { 200: paginatedData(z.array(replayListItemSchema)), 400: errorSchema, 401: errorSchema },
         },
     }, async request => {
-        const filters = parse(filtersSchema, request.query)
+        const { courtId, city, courtName, date, time, page, limit } =
+            parse(replayFiltersSchema, request.query)
+
         // RN-08: todo usuário com cadastro e sessão válidos pode consultar vídeos disponíveis.
-        const result = await app.pg.query(`SELECT ${fields}, q.nome AS "courtName", a.nome AS "arenaName", a.cidade AS city
-      FROM replay r JOIN quadra q ON q.id_quadra=r.id_quadra JOIN arena a ON a.id_arena=q.id_arena
-      WHERE r.status='disponivel' AND r.expira_em > now() AND r.arquivo_url IS NOT NULL
-        AND ($1::uuid IS NULL OR r.id_quadra=$1)
-        AND ($2::text IS NULL OR a.cidade ILIKE '%' || $2 || '%')
-        AND ($3::date IS NULL OR r.data_geracao=$3)
-        AND ($4::time IS NULL OR date_trunc('minute', r.hora_geracao::interval)=date_trunc('minute', $4::time::interval))
-      ORDER BY r.data_geracao DESC, r.hora_geracao DESC, r.id_replay`,
-            [filters.courtId ?? null, filters.city || null, filters.date ?? null, filters.time ?? null])
-        const rows = await Promise.all(result.rows.map(async row => ({ ...row, downloadUrl: await toMediaUrl(row.downloadUrl) })))
-        return { data: rows }
+        const offset = (page - 1) * limit
+
+        const where = `
+            r.status = 'disponivel'
+            AND r.expira_em > now()
+            AND r.arquivo_url IS NOT NULL
+            AND ($1::uuid IS NULL OR r.id_quadra = $1)
+            AND ($2::text IS NULL OR a.cidade ILIKE '%' || $2 || '%')
+            AND ($3::text IS NULL OR q.nome ILIKE '%' || $3 || '%')
+            AND ($4::date IS NULL OR r.data_geracao = $4)
+            AND ($5::time IS NULL OR date_trunc('minute', r.hora_geracao::interval) = date_trunc('minute', $5::time::interval))
+        `
+
+        const params = [
+            courtId ?? null,
+            city || null,
+            courtName || null,
+            date ?? null,
+            time ?? null,
+        ]
+
+        const result = await app.pg.query(`
+            SELECT ${fields},
+                q.nome AS "courtName",
+                a.nome AS "arenaName",
+                a.cidade AS city,
+                COUNT(*) OVER() AS total
+            FROM replay r
+            JOIN quadra q ON q.id_quadra = r.id_quadra
+            JOIN arena a ON a.id_arena = q.id_arena
+            WHERE ${where}
+            ORDER BY r.data_geracao DESC, r.hora_geracao DESC, r.id_replay
+            LIMIT $6 OFFSET $7
+        `, [...params, limit, offset])
+
+        let total = Number(result.rows[0]?.total ?? 0)
+
+        // COUNT(*) OVER() não retorna total quando a página está vazia.
+        // Nesse caso, fazemos uma contagem separada para preservar os metadados.
+        if (result.rows.length === 0) {
+            const countResult = await app.pg.query(`
+                SELECT COUNT(*) AS total
+                FROM replay r
+                JOIN quadra q ON q.id_quadra = r.id_quadra
+                JOIN arena a ON a.id_arena = q.id_arena
+                WHERE ${where}
+            `, params)
+
+            total = Number(countResult.rows[0]?.total ?? 0)
+        }
+
+        const rows = await Promise.all(
+            result.rows.map(async ({ total: _total, ...row }) => ({
+                ...row,
+                downloadUrl: await toMediaUrl(row.downloadUrl),
+            }))
+        )
+
+        return {
+            data: rows,
+            pagination: {
+                total,
+                totalPages: Math.ceil(total / limit),
+                currentPage: page,
+                limit,
+            },
+        }
     })
 
     r.get('/replays/:id', {

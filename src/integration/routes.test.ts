@@ -150,6 +150,39 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
     it('lista arenas e quadras com filtros reais e rejeita tipos inválidos', async () => {
         const arenas = await app.inject('/api/arenas?q=B302&cidade=Fortaleza')
         expect(arenas.json().data[0].id).toBe(arenaId)
+
+
+
+
+
+
+
+
+        // Paginação e metadados
+const primeiraPagina = await app.inject(
+    '/api/arenas?q=B302&cidade=Fortaleza&page=1&limit=1'
+)
+
+expect(primeiraPagina.statusCode).toBe(200)
+expect(primeiraPagina.json().data).toHaveLength(1)
+expect(primeiraPagina.json().pagination).toMatchObject({
+    total: 1,
+    totalPages: 1,
+    currentPage: 1,
+    limit: 1,
+})
+
+// Página vazia deve preservar o total encontrado
+const paginaVazia = await app.inject(
+    '/api/arenas?q=B302&cidade=Fortaleza&page=2&limit=1'
+)
+
+expect(paginaVazia.statusCode).toBe(200)
+expect(paginaVazia.json().data).toHaveLength(0)
+expect(paginaVazia.json().pagination.total).toBe(1)
+
+expect((await app.inject('/api/arenas?page=0')).statusCode).toBe(400)
+expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
         const courts = await app.inject(`/api/courts?arenaId=${arenaId}&disponivel=true`)
         expect(courts.json().data[0].id).toBe(courtId)
         expect((await app.inject('/api/arenas?q[x]=foo')).statusCode).toBe(400)
@@ -326,6 +359,45 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         const response = await app.inject({ url: `/api/replays?courtId=${courtId}&city=Fortaleza&time=14:15`, headers: bearer(user.token) })
         expect(response.statusCode, response.body).toBe(200)
         expect(response.json().data.map((item: { id: string }) => item.id)).toEqual([availableId])
+
+
+
+
+
+        // Paginação combinada com filtros de replay
+const primeiraPagina = await app.inject({
+    url: `/api/replays?courtId=${courtId}&city=Fortaleza&courtName=Quadra%20B302&time=14:15&page=1&limit=1`,
+    headers: bearer(user.token),
+})
+
+expect(primeiraPagina.statusCode, primeiraPagina.body).toBe(200)
+expect(primeiraPagina.json().data).toHaveLength(1)
+expect(primeiraPagina.json().data[0].id).toBe(availableId)
+expect(primeiraPagina.json().pagination).toMatchObject({
+    total: 1,
+    totalPages: 1,
+    currentPage: 1,
+    limit: 1,
+})
+
+const paginaVazia = await app.inject({
+    url: `/api/replays?courtId=${courtId}&city=Fortaleza&courtName=Quadra%20B302&time=14:15&page=2&limit=1`,
+    headers: bearer(user.token),
+})
+
+expect(paginaVazia.statusCode).toBe(200)
+expect(paginaVazia.json().data).toHaveLength(0)
+expect(paginaVazia.json().pagination.total).toBe(1)
+
+expect((await app.inject({
+    url: '/api/replays?page=0',
+    headers: bearer(user.token),
+})).statusCode).toBe(400)
+
+expect((await app.inject({
+    url: '/api/replays?limit=101',
+    headers: bearer(user.token),
+})).statusCode).toBe(400)
     })
 
 
