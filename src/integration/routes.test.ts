@@ -646,15 +646,46 @@ expect((await app.inject({
         })
     })
 
-    it('expira sessão após inatividade e renova por atividade', async () => {
-        const before = (await db.query('SELECT "expiresAt" FROM "session" WHERE token=$1', [user.token])).rows[0].expiresAt
-        await db.query(`UPDATE "session" SET "expiresAt"=now()+INTERVAL '2 minutes',"updatedAt"=now()-INTERVAL '28 minutes' WHERE token=$1`, [user.token])
-        expect((await app.inject({ url: '/api/replays', headers: bearer(user.token) })).statusCode).toBe(200)
-        const after = (await db.query('SELECT "expiresAt" FROM "session" WHERE token=$1', [user.token])).rows[0].expiresAt
-        expect(after.getTime()).toBeGreaterThanOrEqual(before.getTime())
-        await db.query(`UPDATE "session" SET "expiresAt"=now()-INTERVAL '1 second' WHERE token=$1`, [user.token])
-        expect((await app.inject({ url: '/api/replays', headers: bearer(user.token) })).statusCode).toBe(401)
-    })
+   it('expira sessão após inatividade e renova por atividade', async () => {
+    const expiringUser = await account('sessaoexpira', '85911119991')
+
+    const before = (await db.query(
+        'SELECT "expiresAt" FROM "session" WHERE token=$1',
+        [expiringUser.token],
+    )).rows[0].expiresAt
+
+    await db.query(
+        `UPDATE "session"
+         SET "expiresAt"=now()+INTERVAL '2 minutes',
+             "updatedAt"=now()-INTERVAL '28 minutes'
+         WHERE token=$1`,
+        [expiringUser.token],
+    )
+
+    expect((await app.inject({
+        url: '/api/replays',
+        headers: bearer(expiringUser.token),
+    })).statusCode).toBe(200)
+
+    const after = (await db.query(
+        'SELECT "expiresAt" FROM "session" WHERE token=$1',
+        [expiringUser.token],
+    )).rows[0].expiresAt
+
+    expect(after.getTime()).toBeGreaterThanOrEqual(before.getTime())
+
+    await db.query(
+        `UPDATE "session"
+         SET "expiresAt"=now()-INTERVAL '1 second'
+         WHERE token=$1`,
+        [expiringUser.token],
+    )
+
+    expect((await app.inject({
+        url: '/api/replays',
+        headers: bearer(expiringUser.token),
+    })).statusCode).toBe(401)
+})
     it('rejeita inatividade acima de 30 minutos mesmo com expiração absoluta no futuro', async () => {
         const idle = await account('inativo', '85911117777')
         await db.query(`UPDATE "session" SET "updatedAt"=now()-INTERVAL '31 minutes',"expiresAt"=now()+INTERVAL '1 hour' WHERE token=$1`, [idle.token])
@@ -783,6 +814,221 @@ expect((await app.inject({
             await writeFile('docs/evidencias/b302-postman-resultados.json', JSON.stringify(sanitized, null, 2) + '\n')
         }, 30000)
 
+    describe('B6-19 — CRUD e gestão de quadras e câmeras', () => {
+        let foreignArenaId: string
+        let foreignCourtId: string
+        let foreignCameraId: string
+        let createdCourtId: string
+
+        beforeAll(async () => {
+            const suffix = Date.now().toString().slice(-8)
+            const otherManager = await account(
+                `outrogestor-${suffix}`,
+                `859${suffix}`
+            )
+
+            await db.query(
+                `INSERT INTO gestor_arena(id_usuario, razao_social, cpf, endereco)
+                 SELECT id_usuario, 'Outra Arena', $2, 'Rua Teste'
+                 FROM usuario_auth WHERE id_auth = $1`,
+                [otherManager.id, `000${suffix}`]
+            )
+
+            const arena = await db.query(
+                `INSERT INTO arena(id_gestor, nome, cidade, endereco)
+                 SELECT id_usuario, 'Arena de Outro Gestor', 'Fortaleza', 'Rua Teste'
+                 FROM usuario_auth WHERE id_auth = $1
+                 RETURNING id_arena`,
+                [otherManager.id]
+            )
+            foreignArenaId = arena.rows[0].id_arena
+
+            const court = await db.query(
+                `INSERT INTO quadra(id_arena, nome)
+                 VALUES ($1, 'Quadra de Outro Gestor')
+                 RETURNING id_quadra`,
+                [foreignArenaId]
+            )
+            foreignCourtId = court.rows[0].id_quadra
+
+            const camera = await db.query(
+                `INSERT INTO camera(id_quadra, identificador)
+                 VALUES ($1, 'Camera de Outro Gestor')
+                 RETURNING id_camera`,
+                [foreignCourtId]
+            )
+            foreignCameraId = camera.rows[0].id_camera
+        })
+
+        it('exige autenticação para cadastrar e excluir quadras e câmeras', async () => {
+            const requests = [
+                { method: 'POST', url: '/api/courts', payload: { arenaId, nome: 'Quadra sem autenticação' } },
+                { method: 'DELETE', url: `/api/courts/${courtId}` },
+                { method: 'POST', url: '/api/cameras', payload: { quadraId: courtId, identificador: 'Camera sem autenticação' } },
+                { method: 'DELETE', url: `/api/cameras/${foreignCameraId}` },
+            ] as const
+
+            for (const request of requests) {
+                expect(
+                    (await app.inject(request)).statusCode,
+                    `${request.method} ${request.url}`
+                ).toBe(401)
+            }
+        })
+
+        it('permite ao gestor cadastrar quadra na própria arena', async () => {
+            const response = await app.inject({
+                method: 'POST',
+                url: '/api/courts',
+                headers: bearer(manager.token),
+                payload: { arenaId, nome: 'Quadra B6-19' },
+            })
+
+            expect(response.statusCode, response.body).toBe(201)
+            expect(response.json().data).toMatchObject({
+                arenaId,
+                nome: 'Quadra B6-19',
+                disponivel: true,
+            })
+
+            createdCourtId = response.json().data.id
+        })
+
+        it('impede o gestor de cadastrar quadra em arena de terceiros', async () => {
+            const response = await app.inject({
+                method: 'POST',
+                url: '/api/courts',
+                headers: bearer(manager.token),
+                payload: { arenaId: foreignArenaId, nome: 'Quadra não autorizada' },
+            })
+
+            expect(response.statusCode).toBe(403)
+        })
+
+        it('impede atleta de cadastrar quadra ou câmera', async () => {
+            const courtResponse = await app.inject({
+                method: 'POST',
+                url: '/api/courts',
+                headers: bearer(user.token),
+                payload: { arenaId, nome: 'Quadra de atleta' },
+            })
+
+            const cameraResponse = await app.inject({
+                method: 'POST',
+                url: '/api/cameras',
+                headers: bearer(user.token),
+                payload: { quadraId: courtId, identificador: 'Camera de atleta' },
+            })
+
+            expect(courtResponse.statusCode, courtResponse.body).toBe(403)
+            expect(cameraResponse.statusCode, cameraResponse.body).toBe(403)
+        })
+
+        it('permite cadastrar e excluir câmera da própria arena', async () => {
+            const created = await app.inject({
+                method: 'POST',
+                url: '/api/cameras',
+                headers: bearer(manager.token),
+                payload: {
+                    quadraId: createdCourtId,
+                    identificador: 'Camera B6-19',
+                },
+            })
+
+            expect(created.statusCode, created.body).toBe(201)
+            expect(created.json().data).toMatchObject({
+                quadraId: createdCourtId,
+                identificador: 'Camera B6-19',
+                status: 'ativa',
+            })
+
+            const cameraId = created.json().data.id
+
+            const deleted = await app.inject({
+                method: 'DELETE',
+                url: `/api/cameras/${cameraId}`,
+                headers: bearer(manager.token),
+            })
+
+            expect(deleted.statusCode, deleted.body).toBe(200)
+            expect(deleted.json().message).toBe('Câmera excluída com sucesso')
+
+            const persisted = await db.query(
+                'SELECT 1 FROM camera WHERE id_camera = $1',
+                [cameraId]
+            )
+            expect(persisted.rowCount).toBe(0)
+        })
+
+        it('impede cadastrar câmera em quadra de outra arena', async () => {
+            const response = await app.inject({
+                method: 'POST',
+                url: '/api/cameras',
+                headers: bearer(manager.token),
+                payload: {
+                    quadraId: foreignCourtId,
+                    identificador: 'Camera não autorizada',
+                },
+            })
+
+            expect(response.statusCode).toBe(403)
+        })
+
+        it('impede excluir câmera e quadra de outra arena', async () => {
+            const cameraResponse = await app.inject({
+                method: 'DELETE',
+                url: `/api/cameras/${foreignCameraId}`,
+                headers: bearer(manager.token),
+            })
+
+            const courtResponse = await app.inject({
+                method: 'DELETE',
+                url: `/api/courts/${foreignCourtId}`,
+                headers: bearer(manager.token),
+            })
+
+            expect(cameraResponse.statusCode).toBe(403)
+            expect(courtResponse.statusCode).toBe(403)
+
+            expect((await db.query(
+                'SELECT 1 FROM camera WHERE id_camera = $1',
+                [foreignCameraId]
+            )).rowCount).toBe(1)
+
+            expect((await db.query(
+                'SELECT 1 FROM quadra WHERE id_quadra = $1',
+                [foreignCourtId]
+            )).rowCount).toBe(1)
+        })
+
+        it('impede excluir quadra que possui replays', async () => {
+            const response = await app.inject({
+                method: 'DELETE',
+                url: `/api/courts/${courtId}`,
+                headers: bearer(manager.token),
+            })
+
+            expect(response.statusCode).toBe(409)
+            expect(response.json().error.message).toContain('possui replays')
+        })
+
+        it('permite excluir quadra própria sem replays', async () => {
+            const response = await app.inject({
+                method: 'DELETE',
+                url: `/api/courts/${createdCourtId}`,
+                headers: bearer(manager.token),
+            })
+
+            expect(response.statusCode, response.body).toBe(200)
+            expect(response.json().message).toBe('Quadra excluída com sucesso')
+
+            const persisted = await db.query(
+                'SELECT 1 FROM quadra WHERE id_quadra = $1',
+                [createdCourtId]
+            )
+            expect(persisted.rowCount).toBe(0)
+        })
+    })
 })
 
 describe('Agente da arena — rotas /api/agent com storage simulado', () => {
