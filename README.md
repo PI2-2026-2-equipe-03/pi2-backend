@@ -44,7 +44,7 @@ docker compose up -d db
 npm run dev   # watch mode; carrega o .env
 ```
 
-`docker compose up -d db` sobe só o Postgres, com migrações e seed num volume novo. Mesmo assim, o compose valida o arquivo inteiro, então as obrigatórias do backend também precisam estar no `.env`. A rede `pi2-net` é externa: crie-a uma vez com `docker network create pi2-net`. Com um Postgres local, aponte o `DATABASE_URL` para ele e aplique as migrações de `src/db/init/` manualmente.
+`docker compose up -d db` sobe só o Postgres, com migrações e seed num volume novo. Mesmo assim, o compose valida o arquivo inteiro, então as obrigatórias do backend também precisam estar no `.env`. A rede interna do backend é criada automaticamente pelo Docker Compose. Com um Postgres local, aponte o `DATABASE_URL` para ele e aplique as migrações de `src/db/init/` manualmente.
 
 `npm start` não carrega o `.env`: usa só as variáveis do ambiente, como no Render. Health check: `GET /api/health`.
 
