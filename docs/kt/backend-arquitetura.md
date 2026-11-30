@@ -23,6 +23,7 @@ O backend utiliza as seguintes tecnologias:
 | Vitest | Execução dos testes automatizados |
 | Docker e Docker Compose | Ambiente de desenvolvimento e execução em contêineres |
 | AWS SDK S3 | Comunicação com armazenamento compatível com S3, utilizado pelo Cloudflare R2 |
+| Nodemailer (SMTP) | Envio de e-mails transacionais, hoje pelo SMTP do Gmail |
 
 O projeto utiliza PostgreSQL diretamente. Não existe fluxo de banco SQLite ou Prisma.
 
@@ -194,7 +195,8 @@ Entre as variáveis importantes estão:
 - `PORT`: porta de execução do backend.
 - `CRON_SECRET`: proteção do endpoint de manutenção agendada.
 - Variáveis `S3_*`: configuração do armazenamento compatível com S3.
-- `EMAIL_DELIVERY_URL`: endereço do serviço de envio de e-mails.
+- Variáveis `SMTP_*` e `EMAIL_FROM`: envio de e-mails transacionais por SMTP (Gmail).
+- `EMAIL_DELIVERY_URL`: endereço do serviço externo ainda usado pela recuperação de senha, até a migração para o serviço de e-mail (B6-15).
 
 O `.env.example` é a referência única: indica, para cada variável, se é obrigatória, o valor sugerido e o ambiente de uso.
 
@@ -495,14 +497,28 @@ Sem as variáveis necessárias, o upload realizado pelo agente pode retornar HTT
 
 ### 11.3. Serviço de envio de e-mails
 
-A recuperação de senha depende de um serviço externo de envio de e-mails.
+Os e-mails transacionais são enviados por **SMTP**, hoje com uma conta do **Gmail**, por meio do serviço `src/services/email.ts` (biblioteca Nodemailer). Os templates ficam em `src/services/email-templates.ts`, como funções que retornam assunto e corpo em HTML e texto puro.
 
 A integração utiliza:
 
-- `EMAIL_DELIVERY_URL`
-- `EMAIL_DELIVERY_TOKEN` (opcional, conforme configuração)
+- `SMTP_HOST`: servidor SMTP (`smtp.gmail.com`).
+- `SMTP_PORT`: `465` (TLS desde a conexão, padrão) ou `587` (STARTTLS obrigatório).
+- `SMTP_USER`: endereço da conta Gmail.
+- `SMTP_PASS`: **senha de app** do Gmail, gerada com a verificação em duas etapas ativa. A senha normal da conta não funciona.
+- `EMAIL_FROM`: remetente; no Gmail, deve ser a própria conta ou um alias verificado (ex.: `Repeteco <conta@gmail.com>`).
 
-O endereço do serviço deve utilizar HTTPS.
+Limites e cuidados: conta pessoal do Gmail envia cerca de 500 e-mails por dia; SMTP não tem chave de idempotência, então repetir a mesma operação pode reenviar a mensagem; cada envio abre uma conexão, com limites de tempo curtos porque o envio acontece dentro da requisição.
+
+O serviço segue o mesmo padrão do `storage.ts`: `email.isConfigured()` indica se as variáveis estão presentes, e `email.send(...)` envia a mensagem. Uma falha do servidor SMTP vira exceção com o código do erro (ex.: `EAUTH`), sem expor a resposta do servidor. Nos testes, o envio é substituído por `vi.spyOn(email, 'send')`.
+
+Quando houver domínio próprio, trocar de provedor (ex.: Resend) altera apenas o `email.ts`, já que a API pública (`isConfigured` e `send`) não muda.
+
+O Better Auth não tem integração nativa com provedores de e-mail: quando um fluxo dele precisar enviar mensagens (ex.: verificação de e-mail no cadastro), o callback de envio correspondente deve chamar `email.send(...)`. A **recuperação de senha não usa o Better Auth**: ela continua nas rotas próprias (`/auth/forgot-password` e `/auth/reset-password`) por causa das regras da RN-07.
+
+Enquanto a recuperação de senha não migra para este serviço (B6-15), ela ainda envia pelo serviço externo configurado em:
+
+- `EMAIL_DELIVERY_URL` (deve utilizar HTTPS)
+- `EMAIL_DELIVERY_TOKEN` (opcional, conforme configuração)
 
 Sem essa integração configurada, o fluxo de recuperação de senha não poderá concluir o envio da mensagem.
 
