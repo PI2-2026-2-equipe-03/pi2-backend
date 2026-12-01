@@ -497,7 +497,14 @@ Sem as variáveis necessárias, o upload realizado pelo agente pode retornar HTT
 
 ### 11.3. Serviço de envio de e-mails
 
-Os e-mails transacionais são enviados por **SMTP**, hoje com uma conta do **Gmail**, por meio do serviço `src/services/email.ts` (biblioteca Nodemailer). Os templates ficam em `src/services/email-templates.ts`, como funções que retornam assunto e corpo em HTML e texto puro.
+Os e-mails transacionais são enviados por **SMTP**, hoje com uma conta do **Gmail**, por meio do serviço `src/services/email.ts` (biblioteca Nodemailer).
+
+Os templates ficam em `src/services/email-templates.ts`, como funções que retornam assunto e corpo em HTML e texto puro: recuperação de senha, senha alterada, boas-vindas, gestor aprovado, gestor recusado e conta encerrada. Eles são montados com os blocos de `src/services/email-layout.ts` (estrutura com marca e rodapé, título, parágrafo, caixa de destaque, lista numerada, linha de destaques e botão, que é sempre o último bloco), que seguem o design system do app e usam só recursos aceitos pelos clientes de e-mail: tabelas e estilos inline, sem flex, ícones de fonte ou SVG. Dados variáveis devem passar por `escapeHtml`.
+
+Os e-mails são responsivos: o layout inline já é fluido (até 600px), e um único `<style>` no `<head>` traz só uma media query para telas de até 480px, com classes `em-*`, que reduz os espaçamentos e o título, empilha os destaques e deixa o botão em largura total. Clientes que ignoram a media query mantêm o layout inline. As fontes Poppins e Geologica vêm do Google Fonts nos clientes que aceitam, com fallback para as fontes do sistema.
+
+- Links e logo apontam para o frontend definido em `BETTER_AUTH_URL` (o logo é o `icon-192.png` publicado pelo frontend).
+- `EMAIL_SUPPORT` (opcional) define o e-mail de suporte exibido nos templates; vazio, o bloco "Falar com o suporte" não aparece ou é trocado por uma orientação alternativa.
 
 A integração utiliza:
 
@@ -512,6 +519,23 @@ Limites e cuidados: conta pessoal do Gmail envia cerca de 500 e-mails por dia; S
 O serviço segue o mesmo padrão do `storage.ts`: `email.isConfigured()` indica se as variáveis estão presentes, e `email.send(...)` envia a mensagem. Uma falha do servidor SMTP vira exceção com o código do erro (ex.: `EAUTH`), sem expor a resposta do servidor. Nos testes, o envio é substituído por `vi.spyOn(email, 'send')`.
 
 Quando houver domínio próprio, trocar de provedor (ex.: Resend) altera apenas o `email.ts`, já que a API pública (`isConfigured` e `send`) não muda.
+
+#### Caixa de testes em desenvolvimento (Mailpit)
+
+Em desenvolvimento, os e-mails vão para o **Mailpit**, uma caixa de entrada local que captura as mensagens e as exibe em `http://localhost:8025`, com abas de HTML, texto, cabeçalhos, código-fonte e **HTML Check** (compatibilidade do CSS com Gmail, Outlook, Apple Mail etc.). Nenhum e-mail do dev chega a caixas reais.
+
+- O serviço `mailpit` está no `docker-compose.override.yml`. No container de dev, o backend já recebe `SMTP_HOST=mailpit` e ignora as `SMTP_*` do `.env`.
+- Com `npm run dev` no host, use `SMTP_HOST=localhost` e `SMTP_PORT=1025` no `.env`, com qualquer valor em `SMTP_USER`/`SMTP_PASS`.
+- O SMTP sem TLS só é aceito para hosts locais (`localhost`, `127.0.0.1`, `::1`, `mailpit`) e fora de produção.
+
+Para validar os templates visualmente sem disparar os fluxos:
+
+```bash
+docker compose up -d mailpit
+npm run email:preview
+```
+
+O script `src/scripts/preview-emails.ts` envia todos os templates de `email-templates.ts`, com dados fictícios, sempre para o Mailpit. Ao criar um template, adicione os dados de exemplo dele no objeto `samples` do script; templates sem exemplo aparecem como pendentes na saída.
 
 O Better Auth não tem integração nativa com provedores de e-mail: quando um fluxo dele precisar enviar mensagens (ex.: verificação de e-mail no cadastro), o callback de envio correspondente deve chamar `email.send(...)`. A **recuperação de senha não usa o Better Auth**: ela continua nas rotas próprias (`/auth/forgot-password` e `/auth/reset-password`) por causa das regras da RN-07.
 
