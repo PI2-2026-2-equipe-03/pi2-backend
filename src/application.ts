@@ -20,6 +20,7 @@ import { arenasController } from "./controllers/arenas.controller.js";
 import { quadrasController } from "./controllers/quadras.controller.js";
 import { sponsorsController } from "./controllers/sponsors.controller.js";
 import { agentController } from "./controllers/agent.controller.js";
+import { uploadsController } from "./controllers/uploads.controller.js";
 
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod'
 import openapiPlugin from './plugins/openapi.js'
@@ -78,6 +79,7 @@ await app.register(async api => {
     await api.register(camerasController);
     await api.register(sponsorsController);
     await api.register(agentController);
+    await api.register(uploadsController)
 }, { prefix: '/api' })
 
 const healthHandler = async () => {
