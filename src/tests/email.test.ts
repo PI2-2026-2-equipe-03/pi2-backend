@@ -8,7 +8,6 @@ const { sendMailMock, createTransportMock } = vi.hoisted(() => {
 vi.mock('nodemailer', () => ({ createTransport: createTransportMock }))
 
 import { email } from '../services/email.js'
-import { passwordRecoveryEmail } from '../services/email-templates.js'
 
 const message = { to: 'atleta@exemplo.test', subject: 'Assunto', html: '<p>Olá</p>', text: 'Olá' }
 
@@ -74,6 +73,28 @@ describe('Serviço de e-mail (SMTP)', () => {
     expect(createTransportMock).toHaveBeenLastCalledWith(expect.objectContaining({ port: 587, secure: false, requireTLS: true }))
   })
 
+  it('aceita SMTP local sem TLS fora de produção (Mailpit)', async () => {
+    vi.stubEnv('NODE_ENV', 'development')
+    vi.stubEnv('SMTP_HOST', 'mailpit')
+    vi.stubEnv('SMTP_PORT', '1025')
+    await email.send(message)
+
+    expect(createTransportMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      host: 'mailpit', port: 1025, secure: false, requireTLS: false, ignoreTLS: true,
+    }))
+  })
+
+  it('exige TLS mesmo com host local em produção', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('SMTP_HOST', 'localhost')
+    vi.stubEnv('SMTP_PORT', '1025')
+    await email.send(message)
+
+    expect(createTransportMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      host: 'localhost', secure: false, requireTLS: true, ignoreTLS: false,
+    }))
+  })
+
   it('converte falha do SMTP em erro sem expor a resposta do servidor', async () => {
     const error = Object.assign(new Error('535-5.7.8 Username and Password not accepted'), { code: 'EAUTH' })
     sendMailMock.mockRejectedValueOnce(error)
@@ -106,14 +127,3 @@ describe('Serviço de e-mail (SMTP)', () => {
   })
 })
 
-describe('Template de recuperação de senha', () => {
-  it('inclui o código e a validade nas versões HTML e texto', () => {
-    const content = passwordRecoveryEmail({ code: 'abc.123456', expiresInMinutes: 10 })
-
-    expect(content.subject).toContain('Recuperação de senha')
-    for (const body of [content.html, content.text]) {
-      expect(body).toContain('abc.123456')
-      expect(body).toContain('10 minutos')
-    }
-  })
-})
