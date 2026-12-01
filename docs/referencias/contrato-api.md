@@ -45,7 +45,7 @@ Os exemplos abaixo representam uma proposta de contrato para implementação do 
 
 ### POST /auth/register
 
-Cadastra um novo usuário no sistema.
+Cadastra um novo usuário no sistema. Após o cadastro, envia o e-mail de boas-vindas; uma falha no envio não altera a resposta.
 
 ### Entrada
 
@@ -211,6 +211,8 @@ Status: `503 Service Unavailable`
 ### POST /auth/reset-password
 
 Atualiza a senha do usuário a partir do token enviado no processo de recuperação.
+
+Após redefinir a senha, envia ao titular o aviso de senha alterada. O aviso só sai no caminho de sucesso, e uma falha no envio não altera a resposta.
 
 ### Entrada
 
@@ -679,7 +681,7 @@ Status: `200 OK`
 }
 ```
 
-Ao aprovar (`APPROVED`), o gestor recebe um e-mail de confirmação, enviado depois que a aprovação é gravada. Uma falha no envio, ou o serviço de e-mail não configurado, **não** altera a resposta nem desfaz a aprovação: a falha só é registrada no log. A recusa (`REJECTED`) não envia e-mail. Como uma solicitação só pode ser analisada uma vez (`409` nas tentativas seguintes), cada aprovação gera no máximo um e-mail.
+Ao aprovar (`APPROVED`), o solicitante recebe um e-mail de confirmação, enviado depois que a aprovação é gravada. Uma falha no envio, ou o serviço de e-mail não configurado, **não** altera a resposta nem desfaz a aprovação: a falha só é registrada no log. A recusa (`REJECTED`) envia o aviso de recusa, com as mesmas regras. Como uma solicitação só pode ser analisada uma vez (`409` nas tentativas seguintes), cada análise gera no máximo um e-mail.
 
 ### Possíveis erros
 

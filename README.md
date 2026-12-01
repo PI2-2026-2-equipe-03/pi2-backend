@@ -68,7 +68,7 @@ Importe a [coleção Postman](docs/postman/b302.postman_collection.json) para te
 
 A autenticação nativa Better Auth em `/api/auth/*` permanece disponível, além de `/auth/register` e `/auth/login`. Novos cadastros exigem telefone e senha forte. Replays novos ficam pendentes até um serviço real de captura/processamento fornecer a mídia. Marca d'água e buffer de câmera dependem desse serviço.
 
-Recuperação de senha e aviso de gestor aprovado exigem o serviço de e-mail configurado (`SMTP_*` e `EMAIL_FROM`, ver `.env.example`). Em dev, use o Mailpit (`docker compose up -d mailpit`).
+Recuperação de senha e os avisos por e-mail (boas-vindas, senha alterada e análise de gestor) exigem o serviço de e-mail configurado (`SMTP_*` e `EMAIL_FROM`, ver `.env.example`). Em dev, use o Mailpit (`docker compose up -d mailpit`).
 
 ### Armazenamento de vídeos (Cloudflare R2)
 

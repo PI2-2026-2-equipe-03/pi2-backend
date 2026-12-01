@@ -541,7 +541,13 @@ O Better Auth não tem integração nativa com provedores de e-mail: quando um f
 Fluxos que enviam e-mail hoje:
 
 - **Recuperação de senha** (`POST /auth/forgot-password`): envia o link `/reset-password?token=...` dentro da transação. Sem serviço configurado, a rota retorna 503; se o envio falhar, a transação é desfeita (o código não fica válido) e a rota retorna 503.
-- **Gestor aprovado** (`PATCH /manager-requests/:id` com `APPROVED`): envia a confirmação depois do `COMMIT`. Uma falha no envio só é registrada no log e não desfaz a aprovação. A recusa não envia e-mail.
+- **Gestor aprovado ou recusado** (`PATCH /manager-requests/:id`): envia `managerApprovedEmail` ou `managerRejectedEmail` depois do `COMMIT`. O guard `status !== PENDING → 409` garante um único aviso por solicitação.
+- **Senha alterada**: `POST /auth/reset-password` (rota própria) e `POST /api/auth/change-password` (Better Auth) enviam `passwordChangedEmail`, só no caminho de sucesso.
+- **Boas-vindas**: o cadastro (`POST /auth/register` ou `/api/auth/sign-up/email`) envia `welcomeEmail`.
+
+Com exceção da recuperação de senha, esses envios são avisos sobre uma operação já concluída: passam pelo helper `notify()` (`src/services/notifications.ts`), que nunca propaga erro. Uma falha no envio, ou o SMTP não configurado, só gera log e não altera a resposta da API. O log não leva destinatário, corpo nem token.
+
+Pendência: `accountClosedEmail` (conta encerrada) ainda não tem fluxo, porque não existe rota de encerramento de conta.
 
 ### 11.4. Agente da arena
 
