@@ -197,6 +197,15 @@ Status: `200 OK`
 
 A resposta é mantida genérica para não informar publicamente se determinado e-mail existe no sistema.
 
+O e-mail traz o link `{BETTER_AUTH_URL}/reset-password?token=<token>`, válido por 10 minutos e de uso único (RN-07). O token nunca é devolvido pela API.
+
+### Possíveis erros
+
+Status: `503 Service Unavailable`
+
+- Serviço de e-mail não configurado (`SMTP_*` e `EMAIL_FROM` ausentes): `"O serviço de recuperação de senha não está configurado"`.
+- Falha no envio do e-mail: `"Não foi possível enviar o e-mail de recuperação. Tente novamente mais tarde"`. Nesse caso, o código gerado é descartado e não fica válido.
+
 ## 4. Redefinir senha
 
 ### POST /auth/reset-password
@@ -669,6 +678,8 @@ Status: `200 OK`
   "message": "Solicitação atualizada com sucesso."
 }
 ```
+
+Ao aprovar (`APPROVED`), o gestor recebe um e-mail de confirmação, enviado depois que a aprovação é gravada. Uma falha no envio, ou o serviço de e-mail não configurado, **não** altera a resposta nem desfaz a aprovação: a falha só é registrada no log. A recusa (`REJECTED`) não envia e-mail. Como uma solicitação só pode ser analisada uma vez (`409` nas tentativas seguintes), cada aprovação gera no máximo um e-mail.
 
 ### Possíveis erros
 

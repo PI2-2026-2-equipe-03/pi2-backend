@@ -196,7 +196,6 @@ Entre as variáveis importantes estão:
 - `CRON_SECRET`: proteção do endpoint de manutenção agendada.
 - Variáveis `S3_*`: configuração do armazenamento compatível com S3.
 - Variáveis `SMTP_*` e `EMAIL_FROM`: envio de e-mails transacionais por SMTP (Gmail).
-- `EMAIL_DELIVERY_URL`: endereço do serviço externo ainda usado pela recuperação de senha, até a migração para o serviço de e-mail (B6-15).
 
 O `.env.example` é a referência única: indica, para cada variável, se é obrigatória, o valor sugerido e o ambiente de uso.
 
@@ -371,7 +370,7 @@ Substitua os dados de conexão pelos valores do PostgreSQL disponível no ambien
 
 A suíte cria um banco descartável com nome aleatório, aplica os scripts necessários e remove o banco ao finalizar.
 
-Os testes utilizam PostgreSQL real e não simulam o banco ou a autenticação. O envio de e-mails utiliza um receptor HTTP local, enquanto operações de armazenamento R2 são simuladas por meio de `vi.spyOn`.
+Os testes utilizam PostgreSQL real e não simulam o banco ou a autenticação. O envio de e-mails é substituído por `vi.spyOn(email, 'send')`, que captura as mensagens, enquanto operações de armazenamento R2 são simuladas por meio de `vi.spyOn`.
 
 Não utilize uma conexão de produção em `TEST_DATABASE_URL`.
 
@@ -539,12 +538,10 @@ O script `src/scripts/preview-emails.ts` envia todos os templates de `email-temp
 
 O Better Auth não tem integração nativa com provedores de e-mail: quando um fluxo dele precisar enviar mensagens (ex.: verificação de e-mail no cadastro), o callback de envio correspondente deve chamar `email.send(...)`. A **recuperação de senha não usa o Better Auth**: ela continua nas rotas próprias (`/auth/forgot-password` e `/auth/reset-password`) por causa das regras da RN-07.
 
-Enquanto a recuperação de senha não migra para este serviço (B6-15), ela ainda envia pelo serviço externo configurado em:
+Fluxos que enviam e-mail hoje:
 
-- `EMAIL_DELIVERY_URL` (deve utilizar HTTPS)
-- `EMAIL_DELIVERY_TOKEN` (opcional, conforme configuração)
-
-Sem essa integração configurada, o fluxo de recuperação de senha não poderá concluir o envio da mensagem.
+- **Recuperação de senha** (`POST /auth/forgot-password`): envia o link `/reset-password?token=...` dentro da transação. Sem serviço configurado, a rota retorna 503; se o envio falhar, a transação é desfeita (o código não fica válido) e a rota retorna 503.
+- **Gestor aprovado** (`PATCH /manager-requests/:id` com `APPROVED`): envia a confirmação depois do `COMMIT`. Uma falha no envio só é registrada no log e não desfaz a aprovação. A recusa não envia e-mail.
 
 ### 11.4. Agente da arena
 
