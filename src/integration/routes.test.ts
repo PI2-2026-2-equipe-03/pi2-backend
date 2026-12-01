@@ -307,13 +307,18 @@ expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
         expect(notice.subject).toContain('aprovado')
         expect(notice.html).toContain('href="http://localhost:3000/admin"')
 
-        const repeated = await app.inject({
-            method: 'PATCH',
-            url: `/api/manager-requests/${createdId}`,
-            headers: bearer(admin.token),
-            payload: { status: 'REJECTED' },
-        })
-        expect(repeated.statusCode).toBe(409)
+        // Duplo clique: a solicitação já analisada responde 409 e não dispara outro e-mail.
+        const sentBefore = deliveries.length
+        for (const repeatedStatus of ['APPROVED', 'REJECTED']) {
+            const repeated = await app.inject({
+                method: 'PATCH',
+                url: `/api/manager-requests/${createdId}`,
+                headers: bearer(admin.token),
+                payload: { status: repeatedStatus },
+            })
+            expect(repeated.statusCode).toBe(409)
+        }
+        expect(deliveries).toHaveLength(sentBefore)
 
         const missing = await app.inject({
             method: 'PATCH',
