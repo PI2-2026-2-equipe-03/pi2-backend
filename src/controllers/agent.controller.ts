@@ -73,7 +73,7 @@ const keysOf = (r: AgentReplay) =>
 export async function agentController(app: FastifyInstance) {
   app.addHook('preHandler', requireAgent)
 
-  // Quadras disponíveis da arena com a câmera ativa (identificador = canal do DVR).
+  // Quadras disponíveis da arena com a câmera ativa (identificador = canal do DVR) e os patrocinadores de cada uma.
   // A arena é identificada pelo código (ARENA-XXXX); o UUID fica restrito às junções internas.
   app.get('/agent/arenas/:code/config', hidden, async request => {
     const { code } = parse(configParams, request.params)
@@ -82,13 +82,22 @@ export async function agentController(app: FastifyInstance) {
     // Código inexistente ou de outra arena: 403, sem revelar se o código existe.
     assertAgentArena(request, arenaId)
     const { rows } = await app.pg.query(
-      `SELECT q.id_quadra, q.nome, c.id_camera, c.identificador
+      `SELECT q.id_quadra, q.nome, c.id_camera, c.identificador, ps.patrocinadores
          FROM quadra q
          LEFT JOIN LATERAL (
            SELECT id_camera, identificador FROM camera
             WHERE id_quadra = q.id_quadra AND status = 'ativa'
             ORDER BY identificador LIMIT 1
          ) c ON true
+         -- Patrocinadores vinculados à quadra: o agente aplica os logos como marca d'água no replay.
+         CROSS JOIN LATERAL (
+           SELECT COALESCE(json_agg(json_build_object(
+                    'id_patrocinador', p.id_patrocinador, 'nome', p.nome, 'foto_url', p.foto_url
+                  ) ORDER BY p.nome, p.id_patrocinador), '[]') AS patrocinadores
+             FROM quadra_patrocinador qp
+             JOIN patrocinador p ON p.id_patrocinador = qp.id_patrocinador
+            WHERE qp.id_quadra = q.id_quadra
+         ) ps
         WHERE q.id_arena = $1 AND q.disponivel
         ORDER BY q.nome`,
       [arenaId],
@@ -99,6 +108,7 @@ export async function agentController(app: FastifyInstance) {
         id_quadra: row.id_quadra,
         nome: row.nome,
         camera: row.id_camera ? { id_camera: row.id_camera, identificador: row.identificador } : null,
+        patrocinadores: row.patrocinadores,
       })),
     }
   })
