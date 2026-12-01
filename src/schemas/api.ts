@@ -88,6 +88,14 @@ export const cameraUpdateBodySchema = z.object({
     'Informe ao menos um campo'
 )
 
+export const agentTokenResponseSchema = z.object({
+    agentId: id,
+    arenaId: id,
+    arenaCode: z.string(),
+    token: z.string(),
+    revokedAgents: z.number(),
+})
+
 export const arenaSchema = z.object({
     id,
     codigo: z.string(),
@@ -98,13 +106,6 @@ export const arenaSchema = z.object({
     fotoUrl: z.string().nullable(),
 })
 export const arenaParamsSchema = z.object({ id })
-export const agentTokenResponseSchema = z.object({
-  agentId: id,
-  arenaId: id,
-  arenaCode: z.string(),
-  token: z.string(),
-  revokedAgents: z.number(),
-})
 export const arenasQuerySchema = paginationQuerySchema.extend({
     cidade: z.string().trim().max(100).optional(),
     q: z.string().trim().max(150).optional(),
@@ -127,10 +128,8 @@ export const arenaUpdateBodySchema = z.object({
 )
 
 export const quadraSchema = z.object({
-    id,
-    arenaId: id,
-    nome: z.string(),
-    disponivel: z.boolean(),
+    id, arenaId: id, nome: z.string(), disponivel: z.boolean(),
+    fotoUrl: z.string().nullable(),
 })
 export const quadrasQuerySchema = z.object({
     arenaId: id.optional(),
@@ -139,14 +138,13 @@ export const quadrasQuerySchema = z.object({
 export const quadraCreateBodySchema = z.object({
     arenaId: id,
     nome: z.string().trim().min(1).max(100),
+    fotoUrl: z.string().trim().max(500).nullable().optional(),
 }).strict()
 export const quadraUpdateBodySchema = z.object({
     nome: z.string().trim().min(1).max(100).optional(),
     disponivel: z.boolean().optional(),
-}).strict().refine(
-    v => Object.keys(v).length > 0,
-    'Informe ao menos um campo'
-)
+    fotoUrl: z.string().trim().max(500).nullable().optional(),
+}).strict().refine(v => Object.keys(v).length > 0, 'Informe ao menos um campo')
 
 export const authUserSchema = z.object({
     id,
