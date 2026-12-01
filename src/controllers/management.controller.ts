@@ -1,4 +1,4 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { requireAuth } from '../middlewares/require-auth.js'
 import { HttpError, parse, uuid } from '../http/errors.js'
@@ -19,11 +19,29 @@ import {
     agentTokenResponseSchema,
 } from '../schemas/api.js'
 import { issueAgentToken } from '../services/agent-token.js'
+import { email as emailService } from '../services/email.js'
+import { managerApprovedEmail } from '../services/email-templates.js'
 
 const security: { [key: string]: string[] }[] = [
     { bearerAuth: [] },
     { cookieAuth: [] },
 ]
+
+// Aviso ao gestor aprovado (RF-13). Roda depois do COMMIT: a aprovação já vale e uma falha no envio
+// só é registrada no log, sem mudar a resposta ao administrador.
+async function notifyApprovedManager(app: FastifyInstance, request: FastifyRequest, userId: string) {
+    if (!emailService.isConfigured()) {
+        request.log.warn('Serviço de e-mail não configurado: aviso de gestor aprovado não enviado')
+        return
+    }
+    try {
+        const user = await app.pg.query<{ email: string }>('SELECT email FROM usuario WHERE id_usuario = $1', [userId])
+        if (!user.rowCount) return
+        await emailService.send({ to: user.rows[0]!.email, ...managerApprovedEmail() })
+    } catch (error) {
+        request.log.error({ err: error }, 'Falha no envio do e-mail de gestor aprovado')
+    }
+}
 
 export async function managementController(app: FastifyInstance) {
     app.get('/admin/metrics', {
@@ -232,6 +250,8 @@ export async function managementController(app: FastifyInstance) {
             )
 
             await client.query('COMMIT')
+
+            if (status === 'APPROVED') await notifyApprovedManager(app, request, managerRequest.id_usuario)
 
             return reply.code(200).send({
                 id: Number(result.rows[0].id),
