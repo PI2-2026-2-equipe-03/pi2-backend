@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { requireAuth } from '../middlewares/require-auth.js'
 import { HttpError, parse, uuid } from '../http/errors.js'
@@ -19,28 +19,14 @@ import {
     agentTokenResponseSchema,
 } from '../schemas/api.js'
 import { issueAgentToken } from '../services/agent-token.js'
-import { email as emailService } from '../services/email.js'
-import { managerApprovedEmail } from '../services/email-templates.js'
+import { notify } from '../services/notifications.js'
+import { managerApprovedEmail, managerRejectedEmail } from '../services/email-templates.js'
 
 const security: { [key: string]: string[] }[] = [
     { bearerAuth: [] },
     { cookieAuth: [] },
 ]
 
-// Aviso ao gestor aprovado (RF-13). Roda depois do COMMIT: a aprovação já vale e uma falha no envio
-// só é registrada no log, sem mudar a resposta ao administrador. O log nunca leva o destinatário.
-// O guard "status !== PENDING → 409" garante um único aviso por solicitação (SMTP não tem idempotência).
-async function notifyApprovedManager(request: FastifyRequest, to: string) {
-    if (!emailService.isConfigured()) {
-        request.log.warn('Serviço de e-mail não configurado: aviso de gestor aprovado não enviado')
-        return
-    }
-    try {
-        await emailService.send({ to, ...managerApprovedEmail() })
-    } catch (error) {
-        request.log.error({ err: error }, 'Falha no envio do e-mail de gestor aprovado')
-    }
-}
 
 export async function managementController(app: FastifyInstance) {
     app.get('/admin/metrics', {
@@ -248,14 +234,17 @@ export async function managementController(app: FastifyInstance) {
                 [status, admin.rows[0].id_usuario, id],
             )
 
-            // E-mail do gestor lido na própria transação (sem conexão extra); o envio fica para depois do COMMIT.
-            const recipient = status === 'APPROVED'
-                ? (await client.query<{ email: string }>('SELECT email FROM usuario WHERE id_usuario = $1', [managerRequest.id_usuario])).rows[0]?.email
-                : undefined
+            // E-mail do solicitante lido na própria transação (sem conexão extra); o aviso sai depois do COMMIT
+            // (RF-13), sem alterar a resposta se falhar. O guard "status !== PENDING → 409" garante um único
+            // aviso por solicitação, já que o SMTP não tem idempotência.
+            const recipient = (await client.query<{ email: string }>('SELECT email FROM usuario WHERE id_usuario = $1', [managerRequest.id_usuario])).rows[0]?.email
 
             await client.query('COMMIT')
 
-            if (recipient) await notifyApprovedManager(request, recipient)
+            if (recipient) {
+                await notify(request.log, recipient, status === 'APPROVED' ? managerApprovedEmail() : managerRejectedEmail(),
+                    { flow: 'manager-request', managerRequestId: id, status })
+            }
 
             return reply.code(200).send({
                 id: Number(result.rows[0].id),

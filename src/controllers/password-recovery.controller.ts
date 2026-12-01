@@ -6,7 +6,8 @@ import { authPool } from '../lib/auth.js'
 import { HttpError, parse, strongPassword } from '../http/errors.js'
 import { docOnly } from '../schemas/doc-only.js'
 import { email as emailService } from '../services/email.js'
-import { passwordRecoveryEmail } from '../services/email-templates.js'
+import { passwordChangedEmail, passwordRecoveryEmail } from '../services/email-templates.js'
+import { notify } from '../services/notifications.js'
 import { errorSchema, messageSchema, forgotPasswordBodySchema, resetPasswordBodySchema } from '../schemas/api.js'
 
 
@@ -103,7 +104,10 @@ export async function passwordRecoveryController(app: FastifyInstance) {
       await client.query('UPDATE password_recovery SET used_at=now() WHERE id_auth=$1 AND used_at IS NULL', [recovery.id_auth])
       await client.query('DELETE FROM "session" WHERE "userId"=$1', [recovery.id_auth])
       await client.query('DELETE FROM auth_login_attempt WHERE email=(SELECT lower(email) FROM "user" WHERE id=$1)', [recovery.id_auth])
+      const owner = await client.query<{ email: string }>('SELECT email FROM "user" WHERE id=$1', [recovery.id_auth])
       await client.query('COMMIT')
+      // Aviso de senha alterada só no caminho de sucesso, depois do COMMIT; falha no envio não muda a resposta.
+      if (owner.rows[0]) await notify(request.log, owner.rows[0].email, passwordChangedEmail(), { flow: 'password-reset' })
       return reply.code(200).send({ message: 'Senha redefinida com sucesso' })
     } catch (error) { await client.query('ROLLBACK'); throw error }
     finally { client.release() }
