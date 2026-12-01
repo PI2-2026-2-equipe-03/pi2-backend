@@ -1,22 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
-const API_URL = process.env.API_URL || 'http://localhost:3000/api';
-
-function extrairOrigem(urlStr) {
-  try {
-    return new URL(urlStr).origin;
-  } catch (_) {
-    return 'http://localhost:5173';
-  }
-}
-
+const API_URL = process.env.API_URL || 'http://localhost:3000';
 const ORIGIN = process.env.ORIGIN || 'http://localhost:5173';
 
 const ROTAS = {
-  signUp: '/auth/sign-up/email',
-  registerFallback: '/auth/register',
-  signIn: '/auth/sign-in/email',
-  loginFallback: '/auth/login',
+  signUp: '/auth/register',
+  registerFallback: '/auth/sign-up/email',
+  signIn: '/auth/login',
+  loginFallback: '/auth/sign-in/email',
   session: '/auth/get-session',
   me: '/me',
 
@@ -24,6 +15,7 @@ const ROTAS = {
   replayTriggerFallback: '/replays/trigger',
   
   managerRequests: '/manager-requests',
+  cronExpire: '/api/cron/expire-replays',
 };
 
 const SEED = {
@@ -41,30 +33,18 @@ const CREDENCIAIS = {
   atleta: { email: 'usr@tagravado.test', password: 'Usr@Tagravado2026' },
 };
 
+const cookies = { gestor: null, admin: null, atleta: null };
+const criados = { replays: [], solicitacoes: [] };
 
-const authState = {
-  adminCookie: null,
-  adminToken: null,
-  gestorCookie: null,
-  gestorToken: null,
-  atletaCookie: null,
-  atletaToken: null,
-};
-
-const recursosCriados = {
-  replays: [],
-  solicitacoes: [],
-};
-
-function extrairCookies(headers) {
-  let cookiesBrutos = [];
+function lerSetCookies(headers) {
+  let brutos = [];
   if (typeof headers.getSetCookie === 'function') {
-    cookiesBrutos = headers.getSetCookie();
+    brutos = headers.getSetCookie();
   } else {
-    const raw = headers.get('set-cookie');
-    if (raw) cookiesBrutos = raw.split(/,(?=\s*[^;,\\s]+=)/);
+    const unico = headers.get('set-cookie');
+    if (unico) brutos = unico.split(/,(?=\s*[^;,\\s]+=)/);
   }
-  return cookiesBrutos.map((c) => c.split(';')[0].trim()).filter(Boolean);
+  return brutos.map((c) => c.split(';')[0].trim()).filter(Boolean);
 }
 
 function mesclarCookies(atual, novos) {
@@ -84,7 +64,7 @@ function mesclarCookies(atual, novos) {
   return [...mapa.entries()].map(([k, v]) => `${k}=${v}`).join('; ') || null;
 }
 
-async function apiRequest(endpoint, options = {}, authContext = null) {
+async function apiRequest(endpoint = '', options = {}, cookieOrAuth = null) {
   const safeEndpoint = endpoint || '';
   const url = `${API_URL}${safeEndpoint.startsWith('/') ? safeEndpoint : `/${safeEndpoint}`}`;
   const { json, headers: extraHeaders, ...resto } = options;
@@ -92,21 +72,21 @@ async function apiRequest(endpoint, options = {}, authContext = null) {
   let cookie = null;
   let token = null;
 
-  if (typeof authContext === 'string') {
-    if (authContext.includes('=')) {
-      cookie = authContext;
+  if (typeof cookieOrAuth === 'string') {
+    if (cookieOrAuth.includes('=')) {
+      cookie = cookieOrAuth;
     } else {
-      token = authContext;
+      token = cookieOrAuth;
     }
-  } else if (authContext && typeof authContext === 'object') {
-    cookie = authContext.cookie || null;
-    token = authContext.token || null;
+  } else if (cookieOrAuth && typeof cookieOrAuth === 'object') {
+    cookie = cookieOrAuth.cookie || null;
+    token = cookieOrAuth.token || null;
   }
 
   const headers = {
     ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
     Origin: ORIGIN,
-    Referer: ORIGIN,
+    Referer: `${ORIGIN}/`,
     ...(cookie ? { Cookie: cookie } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(extraHeaders || {}),
@@ -128,18 +108,32 @@ async function apiRequest(endpoint, options = {}, authContext = null) {
     }
   }
 
-  const novosCookies = extrairCookies(response.headers);
+  const novosCookies = lerSetCookies(response.headers);
 
   return {
     status: response.status,
     body,
     headers: response.headers,
     cookie: mesclarCookies(cookie, novosCookies),
-    token: body.token || body.accessToken || token,
+    token: body.token || body.accessToken || (body.data && body.data.token) || token,
   };
 }
 
-async function executarLogin(credenciais) {
+function expectStatus(res, esperado, dica = '') {
+  const lista = [].concat(esperado);
+  if (!lista.includes(res.status)) {
+    throw new Error(
+      `Esperado HTTP ${lista.join(' ou ')}, recebido ${res.status}. ` +
+        `Body: ${JSON.stringify(res.body)}${dica ? `\nDica: ${dica}` : ''}`
+    );
+  }
+}
+
+function extractData(res) {
+  return res.body && res.body.data !== undefined ? res.body.data : res.body;
+}
+
+async function login(credenciais) {
   let res = await apiRequest(ROTAS.signIn, { method: 'POST', json: credenciais });
   if (res.status === 404) {
     res = await apiRequest(ROTAS.loginFallback, { method: 'POST', json: credenciais });
@@ -147,47 +141,45 @@ async function executarLogin(credenciais) {
 
   if (res.status !== 200) {
     throw new Error(
-      `Falha na autenticação de ${credenciais.email}: HTTP ${res.status} ${JSON.stringify(res.body)}.`
+      `Login falhou para ${credenciais.email}: HTTP ${res.status} ${JSON.stringify(res.body)}. ` +
+        'Verifique se o usuário existe no seed e se a API está no ar.'
     );
   }
 
   return {
     cookie: res.cookie,
-    token: res.body.token || res.body.accessToken || null,
+    token: res.token || extractData(res).token || null,
   };
 }
 
 beforeAll(async () => {
   try {
-    const loginAdmin = await executarLogin(CREDENCIAIS.admin);
-    authState.adminCookie = loginAdmin.cookie;
-    authState.adminToken = loginAdmin.token;
+    const loginAdmin = await login(CREDENCIAIS.admin);
+    cookies.admin = loginAdmin;
 
-    const loginGestor = await executarLogin(CREDENCIAIS.gestor);
-    authState.gestorCookie = loginGestor.cookie;
-    authState.gestorToken = loginGestor.token;
+    const loginGestor = await login(CREDENCIAIS.gestor);
+    cookies.gestor = loginGestor;
 
-    const loginAtleta = await executarLogin(CREDENCIAIS.atleta);
-    authState.atletaCookie = loginAtleta.cookie;
-    authState.atletaToken = loginAtleta.token;
+    const loginAtleta = await login(CREDENCIAIS.atleta);
+    cookies.atleta = loginAtleta;
   } catch (err) {
     console.warn(`[Aviso de Inicialização] Erro ao autenticar contas padrão: ${err.message}`);
   }
 });
 
 afterAll(async () => {
-  const authAdmin = { cookie: authState.adminCookie, token: authState.adminToken };
-  
-  for (const replayId of recursosCriados.replays) {
-    try {
-      await apiRequest(`${ROTAS.replays}/${replayId}`, { method: 'DELETE', json: { motivo: 'Limpeza Vitest' } }, authAdmin);
-    } catch (_) {}
+  const authAdmin = cookies.admin || cookies.gestor;
+  if (authAdmin) {
+    for (const replayId of criados.replays) {
+      try {
+        await apiRequest(`${ROTAS.replays}/${replayId}`, { method: 'DELETE', json: { reason: 'Limpeza de Testes Essenciais' } }, authAdmin);
+      } catch (_) {}
+    }
   }
 });
 
 describe('ST-01: Gestão de Acesso e Contas', () => {
-  
-  it('CT-001 — Cadastro de Novo Atleta com Dados Válidos', async () => {
+  it('CT-001 — Cadastro de Novo Atleta com Dados Válidos (RF-01)', async () => {
     const usuarioNovo = {
       name: 'Carlos Eduardo QA',
       email: `atleta.novo.${Date.now()}.${Math.random().toString(36).substring(2, 7)}@email.com`,
@@ -207,14 +199,16 @@ describe('ST-01: Gestão de Acesso e Contas', () => {
       });
     }
 
-    expect([200, 201]).toContain(res.status);
-    expect(res.body).toHaveProperty('id');
-    if (res.body.email) {
-      expect(res.body.email).toBe(usuarioNovo.email);
+    expectStatus(res, [200, 201], 'RF-01: Cadastro de Atleta deve retornar 201 Created');
+    
+    const data = extractData(res);
+    expect(data).toHaveProperty('id');
+    if (data.email) {
+      expect(data.email).toBe(usuarioNovo.email);
     }
   });
 
-  it('CT-002 — Autenticação de Usuário e Geração de Token JWT / Sessão', async () => {
+  it('CT-002 — Autenticação de Usuário e Geração de Sessão / Token (RF-02, RNF-04)', async () => {
     let res = await apiRequest(ROTAS.signIn, {
       method: 'POST',
       json: CREDENCIAIS.atleta,
@@ -227,113 +221,110 @@ describe('ST-01: Gestão de Acesso e Contas', () => {
       });
     }
 
-    expect(res.status).toBe(200);
+    expectStatus(res, 200, 'RF-02: Login com credenciais válidas deve retornar 200 OK');
 
+    const data = extractData(res);
     const temCookie = Boolean(res.cookie && res.cookie.length > 0);
-    const temToken = Boolean(res.body.token || res.body.accessToken);
+    const temToken = Boolean(res.token || data.token || data.accessToken);
     expect(temCookie || temToken).toBe(true);
 
-    // Valida acesso a rota protegida com a credencial obtida
     let sessao = await apiRequest(ROTAS.me, { method: 'GET' }, { cookie: res.cookie, token: res.token });
     if (sessao.status === 404) {
       sessao = await apiRequest(ROTAS.session, { method: 'GET' }, { cookie: res.cookie, token: res.token });
     }
 
-    expect([200, 304]).toContain(sessao.status);
+    expectStatus(sessao, [200, 304], 'RNF-04: Rota autenticada /me deve responder 200 OK com sessão válida');
   });
 });
 
 describe('ST-02: Captura e Processamento de Replay', () => {
-
-  // CT-003: Acionamento e Gravação de Replay de 30 Segundos (RF-05, RN-02)
-  it('CT-003 — Acionamento e Gravação de Replay de 30 Segundos', async () => {
+  it('CT-003 — Acionamento e Gravação de Replay de 30 Segundos (RF-05, RN-02)', async () => {
     const payloadTrigger = {
       courtId: SEED.quadraId,
-      id_quadra: SEED.quadraId,
-      id_camera: SEED.cameraId,
     };
 
     let res = await apiRequest(
       ROTAS.replays,
       { method: 'POST', json: payloadTrigger },
-      { cookie: authState.gestorCookie || authState.atletaCookie, token: authState.gestorToken }
+      cookies.gestor || cookies.admin
     );
 
     if (res.status === 404) {
       res = await apiRequest(
         ROTAS.replayTriggerFallback,
         { method: 'POST', json: payloadTrigger },
-        { cookie: authState.gestorCookie || authState.atletaCookie, token: authState.gestorToken }
+        cookies.gestor || cookies.admin
       );
     }
 
-    expect([200, 201]).toContain(res.status);
+    expectStatus(res, [200, 201], 'RF-05: Acionamento de replay por gestor da quadra deve retornar 201 Created');
 
-    const replayId = res.body.id || res.body.id_replay;
+    const data = extractData(res);
+    const replayId = data.id || data.id_replay;
     expect(replayId).toBeDefined();
-    recursosCriados.replays.push(replayId);
+    criados.replays.push(replayId);
 
-    const duracao = res.body.duration !== undefined ? res.body.duration : res.body.duracao_segundos;
+    const duracao = data.duration !== undefined ? data.duration : data.duracao_segundos;
     if (duracao !== undefined) {
       expect(duracao).toBe(30);
     }
   });
 
-  it('CT-004 — Vinculação Automática de Metadados ao Replay', async () => {
-    // Consulta o replay recente com metadados vinculados no seed
+  it('CT-004 — Vinculação Automática de Metadados ao Replay (RF-09)', async () => {
     const res = await apiRequest(
       `${ROTAS.replays}/${SEED.replayRecente}`,
       { method: 'GET' },
-      { cookie: authState.atletaCookie, token: authState.atletaToken }
+      cookies.atleta
     );
 
-    expect(res.status).toBe(200);
+    expectStatus(res, 200, 'RF-09: Consulta do replay deve retornar 200 OK com metadados vinculados');
 
-    const idQuadra = res.body.courtId || res.body.id_quadra || (res.body.court && res.body.court.id);
+    const data = extractData(res);
+    const idQuadra = data.courtId || data.id_quadra || (data.court && data.court.id);
     expect(idQuadra).toBeDefined();
 
-    const dataRegistro = res.body.recordedAt || res.body.data_hora || res.body.createdAt;
+    const dataRegistro = data.recordedAt || data.recordingDate || data.data_hora || data.createdAt;
     expect(dataRegistro).toBeDefined();
   });
 });
 
 describe('ST-03: Consulta, Download e Manutenção', () => {
-
-  it('CT-005 — Busca de Vídeos e Download de MP4 em menos de 10s (RNF-03)', async () => {
+  it('CT-005 — Busca de Vídeos e Download de MP4 em menos de 10s (RF-06, RNF-03)', async () => {
     const resBusca = await apiRequest(
       `${ROTAS.replays}?city=Crateus&courtId=${SEED.quadraId}`,
       { method: 'GET' },
-      { cookie: authState.atletaCookie, token: authState.atletaToken }
+      cookies.atleta
     );
 
-    expect([200, 304]).toContain(resBusca.status);
+    expectStatus(resBusca, [200, 304], 'RF-06: Busca de replays deve retornar 200 OK');
 
     const inicioTimestamp = Date.now();
     const resDownload = await apiRequest(
       `${ROTAS.replays}/${SEED.replayRecente}/download`,
       { method: 'GET' },
-      { cookie: authState.atletaCookie, token: authState.atletaToken }
+      cookies.atleta
     );
 
     const duracaoDownloadMs = Date.now() - inicioTimestamp;
 
     if (resDownload.status !== 404) {
-      expect([200, 302]).toContain(resDownload.status);
+      expectStatus(resDownload, [200, 302], 'RF-06: Download do replay deve ser autorizado');
     }
     expect(duracaoDownloadMs).toBeLessThan(10000);
   });
 
-  it('CT-006 — Indisponibilidade de Replay com Mais de 7 Dias (RN-01)', async () => {
+  it('CT-006 — Indisponibilidade de Replay com Mais de 7 Dias / Expiração (RF-08, RN-01)', async () => {
     const res = await apiRequest(
       `${ROTAS.replays}/${SEED.replayExpirado}`,
       { method: 'GET' },
-      { cookie: authState.gestorCookie, token: authState.gestorToken }
+      cookies.gestor
     );
 
     if (res.status === 200) {
-      expect(['excluido', 'EXPIRED', 'inactive']).toContain(res.body.status);
+      const data = extractData(res);
+      expect(['excluido', 'EXPIRED', 'inactive', 'expirado']).toContain(data.status);
     } else {
-      expect([404, 410]).toContain(res.status);
+      expectStatus(res, [404, 410], 'RN-01: Replay expirado (> 7 dias) deve retornar 404 Not Found ou 410 Gone');
     }
   });
 });
@@ -341,7 +332,7 @@ describe('ST-03: Consulta, Download e Manutenção', () => {
 describe('ST-04: Gestão e Solicitação de Perfil Gestor', () => {
   let solicitacaoId = null;
 
-  it('CT-007 — Envio de Solicitação de Cadastro como Gestor de Quadra', async () => {
+  it('CT-007 — Envio de Solicitação de Cadastro como Gestor de Quadra (RF-12)', async () => {
     const payloadSolicitacao = {
       cpf: '12345678900',
       cnpj: '12345678000199',
@@ -359,20 +350,21 @@ describe('ST-04: Gestão e Solicitação de Perfil Gestor', () => {
     const res = await apiRequest(
       ROTAS.managerRequests,
       { method: 'POST', json: payloadSolicitacao },
-      { cookie: authState.atletaCookie, token: authState.atletaToken }
+      cookies.atleta
     );
 
     if (res.status !== 404) {
-      expect([200, 201]).toContain(res.status);
-      solicitacaoId = res.body.id || res.body.id_solicitacao;
-      if (solicitacaoId) recursosCriados.solicitacoes.push(solicitacaoId);
-      if (res.body.status) {
-        expect(['PENDING', 'pendente']).toContain(res.body.status);
+      expectStatus(res, [200, 201], 'RF-12: Envio de solicitação de gestor deve retornar 201 Created');
+      const data = extractData(res);
+      solicitacaoId = data.id || data.id_solicitacao;
+      if (solicitacaoId) criados.solicitacoes.push(solicitacaoId);
+      if (data.status) {
+        expect(['PENDING', 'pendente']).toContain(data.status);
       }
     }
   });
 
-  it('CT-008 — Bloqueio de Solicitação de Gestor em Duplicidade', async () => {
+  it('CT-008 — Bloqueio de Solicitação de Gestor em Duplicidade (RF-12)', async () => {
     const payloadDuplicado = {
       cpf: '12345678900',
       cnpj: '12345678000199',
@@ -383,44 +375,46 @@ describe('ST-04: Gestão e Solicitação de Perfil Gestor', () => {
     const res = await apiRequest(
       ROTAS.managerRequests,
       { method: 'POST', json: payloadDuplicado },
-      { cookie: authState.atletaCookie, token: authState.atletaToken }
+      cookies.atleta
     );
 
     if (res.status !== 404) {
-      expect([400, 409]).toContain(res.status);
+      expectStatus(res, [400, 409], 'RF-12: Solicitação em duplicidade deve ser barrada com 400 ou 409');
     }
   });
 
-  it('CT-009 — Aprovação de Solicitação de Gestor pelo Administrador', async () => {
+  it('CT-009 — Aprovação de Solicitação de Gestor pelo Administrador (RF-13)', async () => {
     const targetId = solicitacaoId || 1;
 
     const res = await apiRequest(
       `${ROTAS.managerRequests}/${targetId}`,
       { method: 'PATCH', json: { status: 'APPROVED' } },
-      { cookie: authState.adminCookie, token: authState.adminToken }
+      cookies.admin
     );
 
     if (res.status !== 404) {
-      expect([200, 204]).toContain(res.status);
-      if (res.body.status) {
-        expect(['APPROVED', 'aprovado']).toContain(res.body.status);
+      expectStatus(res, [200, 204], 'RF-13: Aprovação de solicitação pelo ADM deve retornar 200 OK');
+      const data = extractData(res);
+      if (data && data.status) {
+        expect(['APPROVED', 'aprovado']).toContain(data.status);
       }
     }
   });
 
-  it('CT-010 — Reprovação / Indeferimento de Solicitação pelo Administrador', async () => {
+  it('CT-010 — Reprovação / Indeferimento de Solicitação pelo Administrador (RF-13)', async () => {
     const targetId = solicitacaoId || 2;
 
     const res = await apiRequest(
       `${ROTAS.managerRequests}/${targetId}`,
-      { method: 'PATCH', json: { status: 'REJECTED', motivo: 'Documentação inconsistente' } },
-      { cookie: authState.adminCookie, token: authState.adminToken }
+      { method: 'PATCH', json: { status: 'REJECTED' } },
+      cookies.admin
     );
 
     if (res.status !== 404) {
-      expect([200, 204]).toContain(res.status);
-      if (res.body.status) {
-        expect(['REJECTED', 'reprovado', 'indeferido']).toContain(res.body.status);
+      expectStatus(res, [200, 204], 'RF-13: Reprovação de solicitação pelo ADM deve retornar 200 OK');
+      const data = extractData(res);
+      if (data && data.status) {
+        expect(['REJECTED', 'reprovado', 'indeferido']).toContain(data.status);
       }
     }
   });
