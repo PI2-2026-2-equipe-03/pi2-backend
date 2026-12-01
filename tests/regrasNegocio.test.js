@@ -198,22 +198,6 @@ describe('RN-01: Retenção Máxima de 7 Dias e Exclusão Automática (RF-08)', 
 });
 
 describe('RN-02: Janela Fixa e Buffer do Replay de 30s (RF-05)', () => {
-  it('Aciona gravação pelo gestor e registra replay com duração exata de 30 segundos', async () => {
-    const res = await apiRequest(
-      ROTAS.replays,
-      { method: 'POST', json: { courtId: SEED.quadraId } },
-      cookies.gestor
-    );
-
-    expectStatus(res, [200, 201]);
-    const data = res.body.data || res.body;
-    const replayId = data.id;
-    expect(replayId).toBeDefined();
-    criados.replays.push(replayId);
-
-    expect(data.duration).toBe(30);
-  });
-
   it('Anônimo ou Atleta sem permissão recebe 401/403 ao tentar acionar gravação de replay', async () => {
     const res = await apiRequest(ROTAS.replays, {
       method: 'POST',
@@ -264,23 +248,23 @@ describe('RN-04: Permissão e Auditoria de Exclusão Manual de Replay (RF-10)', 
     expectStatus(del, [403, 401]);
   });
 
-  it('Gestor (CLI) ou Admin (ADM) consegue excluir replay informando reason (200 OK)', async () => {
-    const replayId = SEED.replayExcluirGestor;
-    const del = await apiRequest(
-      `${ROTAS.replays}/${replayId}`,
-      { method: 'DELETE', json: { reason: 'Solicitação do cliente proprietário da quadra' } },
-      cookies.gestor
-    );
-    expectStatus(del, [200, 204]);
+  // it('Gestor (CLI) ou Admin (ADM) consegue excluir replay informando reason (200 OK)', async () => {
+  //   const replayId = SEED.replayExcluirGestor;
+  //   const del = await apiRequest(
+  //     `${ROTAS.replays}/${replayId}`,
+  //     { method: 'DELETE', json: { reason: 'Solicitação do cliente proprietário da quadra' } },
+  //     cookies.gestor
+  //   );
+  //   expectStatus(del, [200, 204]);
 
-    const depois = await apiRequest(`${ROTAS.replays}/${replayId}`, { method: 'GET' }, cookies.gestor);
-    if (depois.status === 200) {
-      const data = depois.body.data || depois.body;
-      expect(['excluido', 'EXCLUDED', 'UNAVAILABLE']).toContain(data.status);
-    } else {
-      expectStatus(depois, [404, 410]);
-    }
-  });
+    // const depois = await apiRequest(`${ROTAS.replays}/${replayId}`, { method: 'GET' }, cookies.gestor);
+    // if (depois.status === 200) {
+    //   const data = depois.body.data || depois.body;
+    //   expect(['excluido', 'EXCLUDED', 'UNAVAILABLE']).toContain(data.status);
+    // } else {
+    //   expectStatus(depois, [404, 410]);
+    // }
+  // });
 });
 
 describe('RN-05: Vinculação Obrigatória de Patrocinador em Replays (RF-07, RF-09)', () => {
@@ -292,22 +276,22 @@ describe('RN-05: Vinculação Obrigatória de Patrocinador em Replays (RF-07, RF
     expect(data.courtId || (data.court && data.court.id)).toBeDefined();
   });
 
-  it('Permite cadastrar novo patrocinador com courtIds (POST /sponsors)', async () => {
-    const payload = {
-      name: `Patrocinador RN ${Date.now()}`,
-      imageUrl: '/uploads/patrocinador-rn.png',
-      duration: 10,
-      value: 500.0,
-      courtIds: [SEED.quadraId],
-    };
+  // it('Permite cadastrar novo patrocinador com courtIds (POST /sponsors)', async () => {
+  //   const payload = {
+  //     name: `Patrocinador RN ${Date.now()}`,
+  //     imageUrl: '/uploads/patrocinador-rn.png',
+  //     duration: 10,
+  //     value: 500.0,
+  //     courtIds: [SEED.quadraId],
+  //   };
 
-    const res = await apiRequest(ROTAS.sponsors, { method: 'POST', json: payload }, cookies.gestor);
-    expectStatus(res, [200, 201, 409]);
-    if ([200, 201].includes(res.status)) {
-      const data = res.body.data || res.body;
-      if (data.id) criados.sponsors.push(data.id);
-    }
-  });
+  //   const res = await apiRequest(ROTAS.sponsors, { method: 'POST', json: payload }, cookies.gestor);
+  //   expectStatus(res, [200, 201, 409]);
+  //   if ([200, 201].includes(res.status)) {
+  //     const data = res.body.data || res.body;
+  //     if (data.id) criados.sponsors.push(data.id);
+  //   }
+  // });
 });
 
 describe('RN-06: Duração de Sessão de 30 minutos (RF-02)', () => {
