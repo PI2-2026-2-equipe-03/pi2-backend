@@ -1184,6 +1184,29 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)
     })
 
+    it('config devolve os patrocinadores de cada quadra para a marca d\'água', async () => {
+        const plainCourtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Sem Patrocinio') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
+        const sponsors = (await db.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,valor)
+      SELECT id_gestor, v.nome, v.foto_url, 30, 100 FROM arena, (VALUES ('Zeta Agente','https://cdn.exemplo/zeta.png'),('Alfa Agente',NULL)) v(nome,foto_url)
+       WHERE id_arena=$1 RETURNING id_patrocinador, nome`, [arenaId])).rows
+        await db.query(`INSERT INTO quadra_patrocinador(id_quadra,id_patrocinador) SELECT $1, unnest($2::uuid[])`,
+            [agentCourtId, sponsors.map(s => s.id_patrocinador)])
+        const idOf = (nome: string) => sponsors.find(s => s.nome === nome).id_patrocinador
+
+        const response = await app.inject({ url: config, headers: agent() })
+        expect(response.statusCode, response.body).toBe(200)
+        const courts = response.json().quadras as { id_quadra: string; patrocinadores: unknown[] }[]
+        // Ordem estável por nome; patrocinador sem logo vem com foto_url null.
+        expect(courts.find(q => q.id_quadra === agentCourtId)!.patrocinadores).toEqual([
+            { id_patrocinador: idOf('Alfa Agente'), nome: 'Alfa Agente', foto_url: null },
+            { id_patrocinador: idOf('Zeta Agente'), nome: 'Zeta Agente', foto_url: 'https://cdn.exemplo/zeta.png' },
+        ])
+        expect(courts.find(q => q.id_quadra === plainCourtId)!.patrocinadores).toEqual([])
+
+        await db.query('DELETE FROM patrocinador WHERE id_patrocinador = ANY($1::uuid[])', [sponsors.map(s => s.id_patrocinador)])
+        await db.query('DELETE FROM quadra WHERE id_quadra = $1', [plainCourtId])
+    })
+
     it('config identifica a arena só pelo código e não revela códigos de outras arenas', async () => {
         // Código de outra arena ou inexistente: 403, sem revelar se o código existe.
         expect((await app.inject({ url: otherConfig, headers: agent() })).statusCode).toBe(403)
