@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { applyDatabaseScripts } from './database-setup.js'
 import type { FastifyInstance } from 'fastify'
-import { createServer } from 'node:http'
+import type { MockInstance } from 'vitest'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
@@ -15,13 +15,14 @@ const adminPool = new Pool({ connectionString: process.env.TEST_DATABASE_URL })
 const databaseName = `b302_test_${randomUUID().replaceAll('-', '')}`
 const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
 databaseUrl.pathname = '/' + databaseName
-const deliveries: Array<{ to: string; token: string; expiresIn: number }> = []
-const mailReceiver = createServer(async (request, response) => {
-    let body = ''
-    for await (const chunk of request) body += chunk
-    deliveries.push(JSON.parse(body))
-    response.writeHead(204).end()
-})
+// E-mail: SMTP fictício e envio substituído por vi.spyOn; as mensagens enviadas ficam em `deliveries`.
+const smtpEnv = { SMTP_HOST: 'smtp.test.invalid', SMTP_PORT: '465', SMTP_USER: 'test', SMTP_PASS: 'test', EMAIL_FROM: 'Repeteco <teste@b302.example>' }
+type Delivery = { to: string; subject: string; html: string; text: string; token: string | null }
+const deliveries: Delivery[] = []
+// O e-mail de recuperação leva o token no link /reset-password?token=...
+const recoveryToken = (text: string) => { const match = text.match(/token=(\S+)/); return match ? decodeURIComponent(match[1]!) : null }
+let sendEmail: MockInstance
+const changedNotices = (to: string) => deliveries.filter(message => message.to === to && message.subject.includes('senha foi alterada')).length
 // Credenciais fictícias: as operações do storage são substituídas por vi.spyOn nos testes.
 const s3Env = { S3_ENDPOINT: 'https://r2.test.invalid', S3_BUCKET: 'replays-test', S3_ACCESS_KEY_ID: 'test', S3_SECRET_ACCESS_KEY: 'test' }
 const clearS3Env = () => { for (const key of Object.keys(s3Env)) delete process.env[key] }
@@ -54,9 +55,13 @@ beforeAll(async () => {
     // Quem precisa de storage aplica o s3Env fictício e substitui as operações com vi.spyOn.
     process.env.NODE_ENV = 'test'
     clearS3Env()
-    await new Promise<void>(resolve => mailReceiver.listen(0, '127.0.0.1', resolve))
-    const address = mailReceiver.address() as { port: number }
-    process.env.EMAIL_DELIVERY_URL = `http://127.0.0.1:${address.port}/deliver`
+    Object.assign(process.env, smtpEnv)
+    delete process.env.EMAIL_SUPPORT
+    const { email } = await import('../services/email.js')
+    sendEmail = vi.spyOn(email, 'send').mockImplementation(async message => {
+        deliveries.push({ ...message, token: recoveryToken(message.text) })
+        return { id: `teste-${deliveries.length}` }
+    })
     await adminPool.query(`CREATE DATABASE "${databaseName}"`)
     db = new Pool({ connectionString: databaseUrl.toString() })
     await applyDatabaseScripts(db)
@@ -91,7 +96,6 @@ afterAll(async () => {
     if (db) await db.end()
     await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}"`)
     await adminPool.end()
-    await new Promise<void>((resolve, reject) => mailReceiver.close(error => error ? reject(error) : resolve()))
 })
 
 describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
@@ -298,13 +302,24 @@ expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
         expect(persisted.rows[0].status).toBe('APPROVED')
         expect(persisted.rows[0].analisado_em).not.toBeNull()
 
-        const repeated = await app.inject({
-            method: 'PATCH',
-            url: `/api/manager-requests/${createdId}`,
-            headers: bearer(admin.token),
-            payload: { status: 'REJECTED' },
-        })
-        expect(repeated.statusCode).toBe(409)
+        // RF-13: o gestor aprovado recebe o e-mail de confirmação.
+        const notice = deliveries.at(-1)!
+        expect(notice.to).toBe('atleta@b302.example')
+        expect(notice.subject).toContain('aprovado')
+        expect(notice.html).toContain('href="http://localhost:3000/admin"')
+
+        // Duplo clique: a solicitação já analisada responde 409 e não dispara outro e-mail.
+        const sentBefore = deliveries.length
+        for (const repeatedStatus of ['APPROVED', 'REJECTED']) {
+            const repeated = await app.inject({
+                method: 'PATCH',
+                url: `/api/manager-requests/${createdId}`,
+                headers: bearer(admin.token),
+                payload: { status: repeatedStatus },
+            })
+            expect(repeated.statusCode).toBe(409)
+        }
+        expect(deliveries).toHaveLength(sentBefore)
 
         const missing = await app.inject({
             method: 'PATCH',
@@ -313,6 +328,46 @@ expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
             payload: { status: 'REJECTED' },
         })
         expect(missing.statusCode).toBe(404)
+    })
+    it('falha no e-mail não desfaz a aprovação, e a recusa envia o aviso de recusa', async () => {
+        const request = async (name: string, phone: string, cpf: string) => {
+            const requester = await account(name, phone)
+            const created = await app.inject({
+                method: 'POST', url: '/api/manager-requests', headers: bearer(requester.token),
+                payload: { cpf, companyName: `Arena ${name}`, courtQuantity: 1, address: { street: 'Rua Teste, 1', neighborhood: 'Centro', zipCode: '60000000', city: 'Fortaleza', state: 'CE' } },
+            })
+            expect(created.statusCode, created.body).toBe(201)
+            return created.json().id as number
+        }
+        const analyze = (id: number, status: 'APPROVED' | 'REJECTED') =>
+            app.inject({ method: 'PATCH', url: `/api/manager-requests/${id}`, headers: bearer(admin.token), payload: { status } })
+
+        const approvedId = await request('gestorsemaviso', '85911110001', '11144477735')
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        const approved = await analyze(approvedId, 'APPROVED')
+        expect(approved.statusCode, approved.body).toBe(200)
+        const promoted = await db.query(`SELECT 1 FROM gestor_arena ga JOIN manager_request mr ON mr.id_usuario = ga.id_usuario WHERE mr.id = $1 AND mr.status = 'APPROVED'`, [approvedId])
+        expect(promoted.rowCount).toBe(1)
+
+        const rejectedId = await request('gestorrecusado', '85911110002', '39053344705')
+        const sentBefore = deliveries.length
+        const rejected = await analyze(rejectedId, 'REJECTED')
+        expect(rejected.statusCode, rejected.body).toBe(200)
+        expect(deliveries).toHaveLength(sentBefore + 1)
+        expect(deliveries.at(-1)!.to).toBe('gestorrecusado@b302.example')
+        expect(deliveries.at(-1)!.subject).toContain('Sobre o seu cadastro de gestor')
+        expect(deliveries.at(-1)!.html).toContain('href="http://localhost:3000/app/solicitar-gestor"')
+    })
+    it('cadastro envia boas-vindas, e a falha no envio não impede o cadastro', async () => {
+        await account('boasvindas', '85911110004')
+        const welcome = deliveries.at(-1)!
+        expect(welcome.to).toBe('boasvindas@b302.example')
+        expect(welcome.subject).toContain('Que bom ter você')
+
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        await account('semboasvindas', '85911110005')
+        const created = await db.query(`SELECT 1 FROM usuario WHERE email = 'semboasvindas@b302.example'`)
+        expect(created.rowCount).toBe(1)
     })
     it('cadastra e vincula patrocinador, detecta duplicidade e impede vínculo com quadra alheia', async () => {
         const payload = { name: 'Patrocínio B302', imageUrl: 'https://example.com/logo.png', duration: 10, value: 500, courtIds: [courtId] }
@@ -705,21 +760,32 @@ expect((await app.inject({
         const response = await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'recuperacao@b302.example' } })
         expect(response.statusCode, response.body).toBe(200)
         const message = deliveries.at(-1)!
-        expect(message.expiresIn).toBe(600)
-        expect(response.body).not.toContain(message.token)
+        expect(message.to).toBe('recuperacao@b302.example')
+        expect(message.text).toContain('10 minutos')
+        expect(message.html).toContain('http://localhost:3000/reset-password?token=')
+        const token = message.token!
+        expect(token).toMatch(/^[0-9a-f-]{36}\.\d{6}$/)
+        expect(response.body).not.toContain(token)
+        const sentBefore = deliveries.length
         const unknown = await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'desconhecido@b302.example' } })
         expect(unknown.json()).toEqual(response.json())
-        const stored = (await db.query('SELECT token_hash FROM password_recovery WHERE id=$1', [message.token.split('.')[0]])).rows[0]
-        expect(stored.token_hash).not.toBe(message.token)
+        expect(deliveries).toHaveLength(sentBefore)
+        const stored = (await db.query('SELECT token_hash FROM password_recovery WHERE id=$1', [token.split('.')[0]])).rows[0]
+        expect(stored.token_hash).not.toBe(token)
     })
     it('recuperação rejeita senha anterior e consome o código uma única vez, revogando sessões', async () => {
-        const token = deliveries.at(-1)!.token
+        const token = deliveries.at(-1)!.token!
         const payload = { token, password, passwordConfirmation: password }
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload })).statusCode).toBe(422)
+        expect(changedNotices('recuperacao@b302.example')).toBe(0)
         const next = 'NovaSenha@2026Segura'
         const response = await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { ...payload, password: next, passwordConfirmation: next } })
         expect(response.statusCode, response.body).toBe(200)
+        // Só o caminho de sucesso avisa a troca de senha, e uma única vez.
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
+        expect(deliveries.at(-1)!.text).not.toContain(token)
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { ...payload, password: next, passwordConfirmation: next } })).statusCode).toBe(401)
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
         const sessions = await db.query(`SELECT 1 FROM "session" s JOIN "user" u ON u.id=s."userId" WHERE u.email='recuperacao@b302.example'`)
         expect(sessions.rowCount).toBe(0)
         expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'recuperacao@b302.example', password: next } })).statusCode).toBe(200)
@@ -727,16 +793,18 @@ expect((await app.inject({
     it('código expira em 10 minutos e três códigos incorretos bloqueiam a recuperação', async () => {
         const requestReset = () => app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'recuperacao@b302.example' } })
         expect((await requestReset()).statusCode).toBe(200)
-        let token = deliveries.at(-1)!.token
+        let token = deliveries.at(-1)!.token!
         await db.query(`UPDATE password_recovery SET expires_at=now()-INTERVAL '1 second' WHERE id=$1`, [token.split('.')[0]])
         const next = 'OutraSenha@2026'
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: next, passwordConfirmation: next } })).statusCode).toBe(401)
         expect((await requestReset()).statusCode).toBe(200)
-        token = deliveries.at(-1)!.token
+        token = deliveries.at(-1)!.token!
         const wrong = token.slice(0, -1) + (token.endsWith('0') ? '1' : '0')
         for (let i = 1; i <= 3; i++) expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token: wrong, password: next, passwordConfirmation: next } })).statusCode).toBe(i === 3 ? 429 : 401)
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: next, passwordConfirmation: next } })).statusCode).toBe(429)
         expect((await requestReset()).statusCode).toBe(429)
+        // Código expirado e tentativas esgotadas não avisam troca de senha (só o aviso do teste anterior).
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
     })
     it('não permite alterar telefone por uma rota nativa sem a política de unicidade', async () => {
         const response = await app.inject({ method: 'POST', url: '/api/auth/update-user', headers: bearer(manager.token), payload: { phone: '(85) 91111-3333' } })
@@ -752,11 +820,48 @@ expect((await app.inject({
         expect(native.json().error.code).toBe('VALIDATION_ERROR')
     })
     it('sem serviço de e-mail configurado retorna 503 sem prometer entrega', async () => {
-        const url = process.env.EMAIL_DELIVERY_URL
-        delete process.env.EMAIL_DELIVERY_URL
+        const sentBefore = deliveries.length
+        delete process.env.SMTP_HOST
         try {
             expect((await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'recuperacao@b302.example' } })).statusCode).toBe(503)
-        } finally { process.env.EMAIL_DELIVERY_URL = url }
+        } finally { process.env.SMTP_HOST = smtpEnv.SMTP_HOST }
+        expect(deliveries).toHaveLength(sentBefore)
+    })
+    it('falha no envio da recuperação retorna 503 e descarta o código gerado', async () => {
+        await account('falhaenvio', '85911110003')
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        const response = await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'falhaenvio@b302.example' } })
+        expect(response.statusCode, response.body).toBe(503)
+        const codes = await db.query(`SELECT 1 FROM password_recovery pr JOIN "user" u ON u.id = pr.id_auth WHERE u.email = 'falhaenvio@b302.example'`)
+        expect(codes.rowCount).toBe(0)
+        const requests = await db.query(`SELECT 1 FROM password_recovery_request WHERE email = 'falhaenvio@b302.example'`)
+        expect(requests.rowCount).toBe(0)
+    })
+    it('falha no aviso de senha alterada não desfaz a redefinição', async () => {
+        await account('avisofalha', '85911110006')
+        expect((await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'avisofalha@b302.example' } })).statusCode).toBe(200)
+        const token = deliveries.at(-1)!.token!
+        const next = 'Redefinida@2026Ok'
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        const response = await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: next, passwordConfirmation: next } })
+        expect(response.statusCode, response.body).toBe(200)
+        expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'avisofalha@b302.example', password: next } })).statusCode).toBe(200)
+    })
+    it('troca de senha pelo Better Auth (/change-password) avisa o titular', async () => {
+        const owner = await account('trocasenha', '85911110007')
+        const response = await app.inject({
+            method: 'POST', url: '/api/auth/change-password', headers: bearer(owner.token),
+            payload: { currentPassword: password, newPassword: 'Trocada@2026Segura' },
+        })
+        expect(response.statusCode, response.body).toBe(200)
+        expect(changedNotices('trocasenha@b302.example')).toBe(1)
+
+        const wrong = await app.inject({
+            method: 'POST', url: '/api/auth/change-password', headers: bearer(owner.token),
+            payload: { currentPassword: 'SenhaErrada@2026', newPassword: 'Outra@2026Segura' },
+        })
+        expect(wrong.statusCode).not.toBe(200)
+        expect(changedNotices('trocasenha@b302.example')).toBe(1)
     })
 
     it('retenção apaga vídeo e miniatura no storage, preserva a fila e repete após falha', async () => {
@@ -1077,6 +1182,30 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect(body.quadras.find((q: { id_quadra: string }) => q.id_quadra === agentCourtId).camera).toEqual({ id_camera: cameraId, identificador: '1' })
         expect((await db.query('SELECT ultimo_contato_em FROM agente WHERE id_arena=$1 AND ativo', [arenaId])).rows[0].ultimo_contato_em).not.toBeNull()
         expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)
+    })
+
+    it('config devolve os patrocinadores de cada quadra para a marca d\'água', async () => {
+        const plainCourtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Sem Patrocinio') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
+        const sponsors = (await db.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,valor)
+      SELECT id_gestor, v.nome, v.foto_url, v.duracao, 100 FROM arena,
+             (VALUES ('Zeta Agente','https://cdn.exemplo/zeta.png',10),('Alfa Agente',NULL,30)) v(nome,foto_url,duracao)
+       WHERE id_arena=$1 RETURNING id_patrocinador, nome`, [arenaId])).rows
+        await db.query(`INSERT INTO quadra_patrocinador(id_quadra,id_patrocinador) SELECT $1, unnest($2::uuid[])`,
+            [agentCourtId, sponsors.map(s => s.id_patrocinador)])
+        const idOf = (nome: string) => sponsors.find(s => s.nome === nome).id_patrocinador
+
+        const response = await app.inject({ url: config, headers: agent() })
+        expect(response.statusCode, response.body).toBe(200)
+        const courts = response.json().quadras as { id_quadra: string; patrocinadores: unknown[] }[]
+        // Ordem estável por nome; patrocinador sem logo vem com foto_url null.
+        expect(courts.find(q => q.id_quadra === agentCourtId)!.patrocinadores).toEqual([
+            { id_patrocinador: idOf('Alfa Agente'), nome: 'Alfa Agente', foto_url: null, duracao: 30 },
+            { id_patrocinador: idOf('Zeta Agente'), nome: 'Zeta Agente', foto_url: 'https://cdn.exemplo/zeta.png', duracao: 10 },
+        ])
+        expect(courts.find(q => q.id_quadra === plainCourtId)!.patrocinadores).toEqual([])
+
+        await db.query('DELETE FROM patrocinador WHERE id_patrocinador = ANY($1::uuid[])', [sponsors.map(s => s.id_patrocinador)])
+        await db.query('DELETE FROM quadra WHERE id_quadra = $1', [plainCourtId])
     })
 
     it('config identifica a arena só pelo código e não revela códigos de outras arenas', async () => {

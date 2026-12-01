@@ -196,7 +196,6 @@ Entre as variáveis importantes estão:
 - `CRON_SECRET`: proteção do endpoint de manutenção agendada.
 - Variáveis `S3_*`: configuração do armazenamento compatível com S3.
 - Variáveis `SMTP_*` e `EMAIL_FROM`: envio de e-mails transacionais por SMTP (Gmail).
-- `EMAIL_DELIVERY_URL`: endereço do serviço externo ainda usado pela recuperação de senha, até a migração para o serviço de e-mail (B6-15).
 
 O `.env.example` é a referência única: indica, para cada variável, se é obrigatória, o valor sugerido e o ambiente de uso.
 
@@ -371,7 +370,7 @@ Substitua os dados de conexão pelos valores do PostgreSQL disponível no ambien
 
 A suíte cria um banco descartável com nome aleatório, aplica os scripts necessários e remove o banco ao finalizar.
 
-Os testes utilizam PostgreSQL real e não simulam o banco ou a autenticação. O envio de e-mails utiliza um receptor HTTP local, enquanto operações de armazenamento R2 são simuladas por meio de `vi.spyOn`.
+Os testes utilizam PostgreSQL real e não simulam o banco ou a autenticação. O envio de e-mails é substituído por `vi.spyOn(email, 'send')`, que captura as mensagens, enquanto operações de armazenamento R2 são simuladas por meio de `vi.spyOn`.
 
 Não utilize uma conexão de produção em `TEST_DATABASE_URL`.
 
@@ -497,7 +496,14 @@ Sem as variáveis necessárias, o upload realizado pelo agente pode retornar HTT
 
 ### 11.3. Serviço de envio de e-mails
 
-Os e-mails transacionais são enviados por **SMTP**, hoje com uma conta do **Gmail**, por meio do serviço `src/services/email.ts` (biblioteca Nodemailer). Os templates ficam em `src/services/email-templates.ts`, como funções que retornam assunto e corpo em HTML e texto puro.
+Os e-mails transacionais são enviados por **SMTP**, hoje com uma conta do **Gmail**, por meio do serviço `src/services/email.ts` (biblioteca Nodemailer).
+
+Os templates ficam em `src/services/email-templates.ts`, como funções que retornam assunto e corpo em HTML e texto puro: recuperação de senha, senha alterada, boas-vindas, gestor aprovado, gestor recusado e conta encerrada. Eles são montados com os blocos de `src/services/email-layout.ts` (estrutura com marca e rodapé, título, parágrafo, caixa de destaque, lista numerada, linha de destaques e botão, que é sempre o último bloco), que seguem o design system do app e usam só recursos aceitos pelos clientes de e-mail: tabelas e estilos inline, sem flex, ícones de fonte ou SVG. Dados variáveis devem passar por `escapeHtml`.
+
+Os e-mails são responsivos: o layout inline já é fluido (até 600px), e um único `<style>` no `<head>` traz só uma media query para telas de até 480px, com classes `em-*`, que reduz os espaçamentos e o título, empilha os destaques e deixa o botão em largura total. Clientes que ignoram a media query mantêm o layout inline. As fontes Poppins e Geologica vêm do Google Fonts nos clientes que aceitam, com fallback para as fontes do sistema.
+
+- Links e logo apontam para o frontend definido em `BETTER_AUTH_URL` (o logo é o `icon-192.png` publicado pelo frontend).
+- `EMAIL_SUPPORT` (opcional) define o e-mail de suporte exibido nos templates; vazio, o bloco "Falar com o suporte" não aparece ou é trocado por uma orientação alternativa.
 
 A integração utiliza:
 
@@ -513,14 +519,35 @@ O serviço segue o mesmo padrão do `storage.ts`: `email.isConfigured()` indica 
 
 Quando houver domínio próprio, trocar de provedor (ex.: Resend) altera apenas o `email.ts`, já que a API pública (`isConfigured` e `send`) não muda.
 
+#### Caixa de testes em desenvolvimento (Mailpit)
+
+Em desenvolvimento, os e-mails vão para o **Mailpit**, uma caixa de entrada local que captura as mensagens e as exibe em `http://localhost:8025`, com abas de HTML, texto, cabeçalhos, código-fonte e **HTML Check** (compatibilidade do CSS com Gmail, Outlook, Apple Mail etc.). Nenhum e-mail do dev chega a caixas reais.
+
+- O serviço `mailpit` está no `docker-compose.override.yml`. No container de dev, o backend já recebe `SMTP_HOST=mailpit` e ignora as `SMTP_*` do `.env`.
+- Com `npm run dev` no host, use `SMTP_HOST=localhost` e `SMTP_PORT=1025` no `.env`, com qualquer valor em `SMTP_USER`/`SMTP_PASS`.
+- O SMTP sem TLS só é aceito para hosts locais (`localhost`, `127.0.0.1`, `::1`, `mailpit`) e fora de produção.
+
+Para validar os templates visualmente sem disparar os fluxos:
+
+```bash
+docker compose up -d mailpit
+npm run email:preview
+```
+
+O script `src/scripts/preview-emails.ts` envia todos os templates de `email-templates.ts`, com dados fictícios, sempre para o Mailpit. Ao criar um template, adicione os dados de exemplo dele no objeto `samples` do script; templates sem exemplo aparecem como pendentes na saída.
+
 O Better Auth não tem integração nativa com provedores de e-mail: quando um fluxo dele precisar enviar mensagens (ex.: verificação de e-mail no cadastro), o callback de envio correspondente deve chamar `email.send(...)`. A **recuperação de senha não usa o Better Auth**: ela continua nas rotas próprias (`/auth/forgot-password` e `/auth/reset-password`) por causa das regras da RN-07.
 
-Enquanto a recuperação de senha não migra para este serviço (B6-15), ela ainda envia pelo serviço externo configurado em:
+Fluxos que enviam e-mail hoje:
 
-- `EMAIL_DELIVERY_URL` (deve utilizar HTTPS)
-- `EMAIL_DELIVERY_TOKEN` (opcional, conforme configuração)
+- **Recuperação de senha** (`POST /auth/forgot-password`): envia o link `/reset-password?token=...` dentro da transação. Sem serviço configurado, a rota retorna 503; se o envio falhar, a transação é desfeita (o código não fica válido) e a rota retorna 503.
+- **Gestor aprovado ou recusado** (`PATCH /manager-requests/:id`): envia `managerApprovedEmail` ou `managerRejectedEmail` depois do `COMMIT`. O guard `status !== PENDING → 409` garante um único aviso por solicitação.
+- **Senha alterada**: `POST /auth/reset-password` (rota própria) e `POST /api/auth/change-password` (Better Auth) enviam `passwordChangedEmail`, só no caminho de sucesso.
+- **Boas-vindas**: o cadastro (`POST /auth/register` ou `/api/auth/sign-up/email`) envia `welcomeEmail`.
 
-Sem essa integração configurada, o fluxo de recuperação de senha não poderá concluir o envio da mensagem.
+Com exceção da recuperação de senha, esses envios são avisos sobre uma operação já concluída: passam pelo helper `notify()` (`src/services/notifications.ts`), que nunca propaga erro. Uma falha no envio, ou o SMTP não configurado, só gera log e não altera a resposta da API. O log não leva destinatário, corpo nem token.
+
+Pendência: `accountClosedEmail` (conta encerrada) ainda não tem fluxo, porque não existe rota de encerramento de conta.
 
 ### 11.4. Agente da arena
 

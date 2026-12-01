@@ -5,6 +5,8 @@ import { auth, authPool, authLockPool } from '../lib/auth.js'
 import { HttpError, parse, phone, strongPassword } from '../http/errors.js'
 import { registrarFalha, limparTentativas } from '../services/account-lockout.js'
 import { requireAuth } from '../middlewares/require-auth.js'
+import { notify } from '../services/notifications.js'
+import { passwordChangedEmail, welcomeEmail } from '../services/email-templates.js'
 import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import {
     data, errorSchema, authUserSchema, currentUserSchema, registerBodySchema, loginBodySchema,
@@ -104,6 +106,13 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
     if (!response.ok) {
         const status = payload?.code === 'USER_ALREADY_EXISTS' || payload?.code === 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL' ? 409 : response.status
         return reply.code(status).send({ error: { code: payload?.code ?? 'AUTH_ERROR', message: status === 401 ? 'E-mail ou senha inválidos' : status === 409 ? 'E-mail ou telefone já vinculado a uma conta' : status === 429 ? 'Limite de solicitações atingido. Tente novamente mais tarde' : status >= 500 ? 'Não foi possível concluir a autenticação' : payload?.message ?? 'Não foi possível autenticar' } })
+    }
+
+    // Avisos depois da operação concluída no Better Auth; falha no envio não altera a resposta.
+    const userEmail: string | undefined = payload?.user?.email
+    if (userEmail && isSignup) await notify(request.log, userEmail, welcomeEmail(), { flow: 'sign-up' })
+    if (userEmail && request.method === 'POST' && pathname === '/api/auth/change-password') {
+        await notify(request.log, userEmail, passwordChangedEmail(), { flow: 'change-password' })
     }
 
     if (isLogin && path) {

@@ -45,7 +45,7 @@ Os exemplos abaixo representam uma proposta de contrato para implementação do 
 
 ### POST /auth/register
 
-Cadastra um novo usuário no sistema.
+Cadastra um novo usuário no sistema. Após o cadastro, envia o e-mail de boas-vindas; uma falha no envio não altera a resposta.
 
 ### Entrada
 
@@ -197,11 +197,22 @@ Status: `200 OK`
 
 A resposta é mantida genérica para não informar publicamente se determinado e-mail existe no sistema.
 
+O e-mail traz o link `{BETTER_AUTH_URL}/reset-password?token=<token>`, válido por 10 minutos e de uso único (RN-07). O token nunca é devolvido pela API.
+
+### Possíveis erros
+
+Status: `503 Service Unavailable`
+
+- Serviço de e-mail não configurado (`SMTP_*` e `EMAIL_FROM` ausentes): `"O serviço de recuperação de senha não está configurado"`.
+- Falha no envio do e-mail: `"Não foi possível enviar o e-mail de recuperação. Tente novamente mais tarde"`. Nesse caso, o código gerado é descartado e não fica válido.
+
 ## 4. Redefinir senha
 
 ### POST /auth/reset-password
 
 Atualiza a senha do usuário a partir do token enviado no processo de recuperação.
+
+Após redefinir a senha, envia ao titular o aviso de senha alterada. O aviso só sai no caminho de sucesso, e uma falha no envio não altera a resposta.
 
 ### Entrada
 
@@ -670,6 +681,8 @@ Status: `200 OK`
 }
 ```
 
+Ao aprovar (`APPROVED`), o solicitante recebe um e-mail de confirmação, enviado depois que a aprovação é gravada. Uma falha no envio, ou o serviço de e-mail não configurado, **não** altera a resposta nem desfaz a aprovação: a falha só é registrada no log. A recusa (`REJECTED`) envia o aviso de recusa, com as mesmas regras. Como uma solicitação só pode ser analisada uma vez (`409` nas tentativas seguintes), cada análise gera no máximo um e-mail.
+
 ### Possíveis erros
 
 Status: `403 Forbidden`
@@ -698,7 +711,7 @@ Rotas usadas pelo agente local (`agent-node`) instalado em cada arena. Os dados 
 
 | Método | Rota | Faz | Respostas |
 |---|---|---|---|
-| GET | `/api/agent/arenas/{codigo}/config` | Lista as quadras disponíveis da arena com a câmera ativa (`identificador` = canal do DVR). A arena é identificada pelo código `ARENA-XXXX` | `200`, `400`, `403` |
+| GET | `/api/agent/arenas/{codigo}/config` | Lista as quadras disponíveis da arena com a câmera ativa (`identificador` = canal do DVR) e os patrocinadores de cada quadra. A arena é identificada pelo código `ARENA-XXXX` | `200`, `400`, `403` |
 | POST | `/api/agent/replays` | Cria o replay `pendente` com o horário do clique | `201` criado; `200` reenvio do mesmo clique; `400`; `403`; `404` quadra não encontrada; `422` quadra indisponível, intervalo de 10 s ou `pressed_at` fora da janela |
 | POST | `/api/agent/replays/{id}/upload-urls` | Gera URLs `PUT` pré-assinadas para o vídeo e a miniatura | `200`; `409` se não estiver `pendente` ou se expirou; `503` sem storage configurado |
 | POST | `/api/agent/replays/{id}/complete` | Confere o vídeo no R2, marca `disponivel` e grava metadados e log de gravação | `200` (idempotente); `409` vídeo ainda não chegou; `503` sem storage |
@@ -730,11 +743,16 @@ O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`
 {
   "arena": { "id_arena": "UUID", "codigo_arena": "ARENA-7K3P", "nome": "Arena Exemplo" },
   "quadras": [
-    { "id_quadra": "UUID", "nome": "Quadra 1", "camera": { "id_camera": "UUID", "identificador": "1" } },
-    { "id_quadra": "UUID", "nome": "Quadra 2", "camera": null }
+    {
+      "id_quadra": "UUID", "nome": "Quadra 1", "camera": { "id_camera": "UUID", "identificador": "1" },
+      "patrocinadores": [{ "id_patrocinador": "UUID", "nome": "Patrocinador X", "foto_url": "https://...", "duracao": 10 }]
+    },
+    { "id_quadra": "UUID", "nome": "Quadra 2", "camera": null, "patrocinadores": [] }
   ]
 }
 ```
+
+`patrocinadores` lista os patrocinadores vinculados à quadra, ordenados por nome, para o agente aplicar os logos como marca d'água no replay. Quadra sem patrocinador devolve `[]`, e patrocinador sem logo vem com `foto_url: null`. `duracao` é o tempo, em segundos (1 a 30), que a logo fica visível no replay.
 
 ### POST /api/agent/replays
 

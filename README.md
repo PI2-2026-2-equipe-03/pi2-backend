@@ -60,7 +60,7 @@ npm run test:api          # Testes de API (tests/); exigem a API no ar em API_UR
 npm run db:expire         # Retenção + exclusão das mídias no R2
 ```
 
-A integração requer PostgreSQL local e permissão de criação de banco. Cria e remove seu próprio banco descartável, sem mocks de banco/autenticação. O envio de e-mail usa um receptor HTTP local; as operações do R2 são simuladas (`vi.spyOn`) durante os testes.
+A integração requer PostgreSQL local e permissão de criação de banco. Cria e remove seu próprio banco descartável, sem mocks de banco/autenticação. O envio de e-mail é capturado com `vi.spyOn`; as operações do R2 são simuladas (`vi.spyOn`) durante os testes.
 
 Importe a [coleção Postman](docs/postman/b302.postman_collection.json) para testar as oito rotas do núcleo. A [documentação de evidências](docs/regras-de-negocio-implementadas.md#validação-reproduzível-e-evidências) explica as variáveis e a execução via Newman.
 
@@ -68,7 +68,7 @@ Importe a [coleção Postman](docs/postman/b302.postman_collection.json) para te
 
 A autenticação nativa Better Auth em `/api/auth/*` permanece disponível, além de `/auth/register` e `/auth/login`. Novos cadastros exigem telefone e senha forte. Replays novos ficam pendentes até um serviço real de captura/processamento fornecer a mídia. Marca d'água e buffer de câmera dependem desse serviço.
 
-Recuperação exige `EMAIL_DELIVERY_URL` (ver `.env.example`). Detalhes e payloads estão no documento B3-02.
+Recuperação de senha e os avisos por e-mail (boas-vindas, senha alterada e análise de gestor) exigem o serviço de e-mail configurado (`SMTP_*` e `EMAIL_FROM`, ver `.env.example`). Em dev, use o Mailpit (`docker compose up -d mailpit`).
 
 ### Armazenamento de vídeos (Cloudflare R2)
 
