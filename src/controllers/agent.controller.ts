@@ -92,7 +92,8 @@ export async function agentController(app: FastifyInstance) {
          -- Patrocinadores vinculados à quadra: o agente aplica os logos como marca d'água no replay.
          CROSS JOIN LATERAL (
            SELECT COALESCE(json_agg(json_build_object(
-                    'id_patrocinador', p.id_patrocinador, 'nome', p.nome, 'foto_url', p.foto_url
+                    'id_patrocinador', p.id_patrocinador, 'nome', p.nome, 'foto_url', p.foto_url,
+                    'duracao', p.duracao
                   ) ORDER BY p.nome, p.id_patrocinador), '[]') AS patrocinadores
              FROM quadra_patrocinador qp
              JOIN patrocinador p ON p.id_patrocinador = qp.id_patrocinador

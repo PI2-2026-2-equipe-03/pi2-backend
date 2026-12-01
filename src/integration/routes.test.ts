@@ -1187,7 +1187,8 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
     it('config devolve os patrocinadores de cada quadra para a marca d\'água', async () => {
         const plainCourtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Sem Patrocinio') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
         const sponsors = (await db.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,valor)
-      SELECT id_gestor, v.nome, v.foto_url, 30, 100 FROM arena, (VALUES ('Zeta Agente','https://cdn.exemplo/zeta.png'),('Alfa Agente',NULL)) v(nome,foto_url)
+      SELECT id_gestor, v.nome, v.foto_url, v.duracao, 100 FROM arena,
+             (VALUES ('Zeta Agente','https://cdn.exemplo/zeta.png',10),('Alfa Agente',NULL,30)) v(nome,foto_url,duracao)
        WHERE id_arena=$1 RETURNING id_patrocinador, nome`, [arenaId])).rows
         await db.query(`INSERT INTO quadra_patrocinador(id_quadra,id_patrocinador) SELECT $1, unnest($2::uuid[])`,
             [agentCourtId, sponsors.map(s => s.id_patrocinador)])
@@ -1198,8 +1199,8 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         const courts = response.json().quadras as { id_quadra: string; patrocinadores: unknown[] }[]
         // Ordem estável por nome; patrocinador sem logo vem com foto_url null.
         expect(courts.find(q => q.id_quadra === agentCourtId)!.patrocinadores).toEqual([
-            { id_patrocinador: idOf('Alfa Agente'), nome: 'Alfa Agente', foto_url: null },
-            { id_patrocinador: idOf('Zeta Agente'), nome: 'Zeta Agente', foto_url: 'https://cdn.exemplo/zeta.png' },
+            { id_patrocinador: idOf('Alfa Agente'), nome: 'Alfa Agente', foto_url: null, duracao: 30 },
+            { id_patrocinador: idOf('Zeta Agente'), nome: 'Zeta Agente', foto_url: 'https://cdn.exemplo/zeta.png', duracao: 10 },
         ])
         expect(courts.find(q => q.id_quadra === plainCourtId)!.patrocinadores).toEqual([])
 

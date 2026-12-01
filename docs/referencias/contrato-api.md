@@ -745,14 +745,14 @@ O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`
   "quadras": [
     {
       "id_quadra": "UUID", "nome": "Quadra 1", "camera": { "id_camera": "UUID", "identificador": "1" },
-      "patrocinadores": [{ "id_patrocinador": "UUID", "nome": "Patrocinador X", "foto_url": "https://..." }]
+      "patrocinadores": [{ "id_patrocinador": "UUID", "nome": "Patrocinador X", "foto_url": "https://...", "duracao": 10 }]
     },
     { "id_quadra": "UUID", "nome": "Quadra 2", "camera": null, "patrocinadores": [] }
   ]
 }
 ```
 
-`patrocinadores` lista os patrocinadores vinculados à quadra, ordenados por nome, para o agente aplicar os logos como marca d'água no replay. Quadra sem patrocinador devolve `[]`, e patrocinador sem logo vem com `foto_url: null`.
+`patrocinadores` lista os patrocinadores vinculados à quadra, ordenados por nome, para o agente aplicar os logos como marca d'água no replay. Quadra sem patrocinador devolve `[]`, e patrocinador sem logo vem com `foto_url: null`. `duracao` é o tempo, em segundos (1 a 30), que a logo fica visível no replay.
 
 ### POST /api/agent/replays
 
