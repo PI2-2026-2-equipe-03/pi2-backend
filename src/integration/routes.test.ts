@@ -22,6 +22,7 @@ const deliveries: Delivery[] = []
 // O e-mail de recuperação leva o token no link /reset-password?token=...
 const recoveryToken = (text: string) => { const match = text.match(/token=(\S+)/); return match ? decodeURIComponent(match[1]!) : null }
 let sendEmail: MockInstance
+const changedNotices = (to: string) => deliveries.filter(message => message.to === to && message.subject.includes('senha foi alterada')).length
 // Credenciais fictícias: as operações do storage são substituídas por vi.spyOn nos testes.
 const s3Env = { S3_ENDPOINT: 'https://r2.test.invalid', S3_BUCKET: 'replays-test', S3_ACCESS_KEY_ID: 'test', S3_SECRET_ACCESS_KEY: 'test' }
 const clearS3Env = () => { for (const key of Object.keys(s3Env)) delete process.env[key] }
@@ -328,7 +329,7 @@ expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
         })
         expect(missing.statusCode).toBe(404)
     })
-    it('falha no e-mail não desfaz a aprovação, e a recusa não envia e-mail', async () => {
+    it('falha no e-mail não desfaz a aprovação, e a recusa envia o aviso de recusa', async () => {
         const request = async (name: string, phone: string, cpf: string) => {
             const requester = await account(name, phone)
             const created = await app.inject({
@@ -352,7 +353,21 @@ expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
         const sentBefore = deliveries.length
         const rejected = await analyze(rejectedId, 'REJECTED')
         expect(rejected.statusCode, rejected.body).toBe(200)
-        expect(deliveries).toHaveLength(sentBefore)
+        expect(deliveries).toHaveLength(sentBefore + 1)
+        expect(deliveries.at(-1)!.to).toBe('gestorrecusado@b302.example')
+        expect(deliveries.at(-1)!.subject).toContain('Sobre o seu cadastro de gestor')
+        expect(deliveries.at(-1)!.html).toContain('href="http://localhost:3000/app/solicitar-gestor"')
+    })
+    it('cadastro envia boas-vindas, e a falha no envio não impede o cadastro', async () => {
+        await account('boasvindas', '85911110004')
+        const welcome = deliveries.at(-1)!
+        expect(welcome.to).toBe('boasvindas@b302.example')
+        expect(welcome.subject).toContain('Que bom ter você')
+
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        await account('semboasvindas', '85911110005')
+        const created = await db.query(`SELECT 1 FROM usuario WHERE email = 'semboasvindas@b302.example'`)
+        expect(created.rowCount).toBe(1)
     })
     it('cadastra e vincula patrocinador, detecta duplicidade e impede vínculo com quadra alheia', async () => {
         const payload = { name: 'Patrocínio B302', imageUrl: 'https://example.com/logo.png', duration: 10, value: 500, courtIds: [courtId] }
@@ -762,10 +777,15 @@ expect((await app.inject({
         const token = deliveries.at(-1)!.token!
         const payload = { token, password, passwordConfirmation: password }
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload })).statusCode).toBe(422)
+        expect(changedNotices('recuperacao@b302.example')).toBe(0)
         const next = 'NovaSenha@2026Segura'
         const response = await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { ...payload, password: next, passwordConfirmation: next } })
         expect(response.statusCode, response.body).toBe(200)
+        // Só o caminho de sucesso avisa a troca de senha, e uma única vez.
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
+        expect(deliveries.at(-1)!.text).not.toContain(token)
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { ...payload, password: next, passwordConfirmation: next } })).statusCode).toBe(401)
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
         const sessions = await db.query(`SELECT 1 FROM "session" s JOIN "user" u ON u.id=s."userId" WHERE u.email='recuperacao@b302.example'`)
         expect(sessions.rowCount).toBe(0)
         expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'recuperacao@b302.example', password: next } })).statusCode).toBe(200)
@@ -783,6 +803,8 @@ expect((await app.inject({
         for (let i = 1; i <= 3; i++) expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token: wrong, password: next, passwordConfirmation: next } })).statusCode).toBe(i === 3 ? 429 : 401)
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: next, passwordConfirmation: next } })).statusCode).toBe(429)
         expect((await requestReset()).statusCode).toBe(429)
+        // Código expirado e tentativas esgotadas não avisam troca de senha (só o aviso do teste anterior).
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
     })
     it('não permite alterar telefone por uma rota nativa sem a política de unicidade', async () => {
         const response = await app.inject({ method: 'POST', url: '/api/auth/update-user', headers: bearer(manager.token), payload: { phone: '(85) 91111-3333' } })
@@ -814,6 +836,32 @@ expect((await app.inject({
         expect(codes.rowCount).toBe(0)
         const requests = await db.query(`SELECT 1 FROM password_recovery_request WHERE email = 'falhaenvio@b302.example'`)
         expect(requests.rowCount).toBe(0)
+    })
+    it('falha no aviso de senha alterada não desfaz a redefinição', async () => {
+        await account('avisofalha', '85911110006')
+        expect((await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'avisofalha@b302.example' } })).statusCode).toBe(200)
+        const token = deliveries.at(-1)!.token!
+        const next = 'Redefinida@2026Ok'
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        const response = await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: next, passwordConfirmation: next } })
+        expect(response.statusCode, response.body).toBe(200)
+        expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'avisofalha@b302.example', password: next } })).statusCode).toBe(200)
+    })
+    it('troca de senha pelo Better Auth (/change-password) avisa o titular', async () => {
+        const owner = await account('trocasenha', '85911110007')
+        const response = await app.inject({
+            method: 'POST', url: '/api/auth/change-password', headers: bearer(owner.token),
+            payload: { currentPassword: password, newPassword: 'Trocada@2026Segura' },
+        })
+        expect(response.statusCode, response.body).toBe(200)
+        expect(changedNotices('trocasenha@b302.example')).toBe(1)
+
+        const wrong = await app.inject({
+            method: 'POST', url: '/api/auth/change-password', headers: bearer(owner.token),
+            payload: { currentPassword: 'SenhaErrada@2026', newPassword: 'Outra@2026Segura' },
+        })
+        expect(wrong.statusCode).not.toBe(200)
+        expect(changedNotices('trocasenha@b302.example')).toBe(1)
     })
 
     it('retenção apaga vídeo e miniatura no storage, preserva a fila e repete após falha', async () => {
