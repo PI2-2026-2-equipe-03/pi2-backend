@@ -3,13 +3,13 @@
 // O agente repete indefinidamente 409, 429 e 5xx; outros 4xx são tratados como definitivos.
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { HttpError, parse, uuid } from '../http/errors.js'
+import { arenaCode, HttpError, parse, uuid } from '../http/errors.js'
 import { assertAgentArena, requireAgent } from '../middlewares/require-agent.js'
 import type { Db } from '../repositories/errors.js'
 import { registrarGravacao } from '../repositories/recording-log.repository.js'
 import { salvarMetadados } from '../repositories/replay-metadata.repository.js'
 import { marcarReplayDisponivel } from '../repositories/replay.repository.js'
-import { createReplay, type CreatedReplay } from '../services/replay-creation.js'
+import { createReplay, REPLAY_INTERVAL_SECONDS, type CreatedReplay } from '../services/replay-creation.js'
 import { replayObjectKeys, storage, uploadUrlTtlSeconds } from '../services/storage.js'
 
 const CLOCK_SKEW_MS = 5 * 60_000
@@ -17,6 +17,7 @@ const RETENTION_MS = 168 * 3600_000
 const hidden = { schema: { hide: true } }
 
 const idParams = z.object({ id: uuid })
+const configParams = z.object({ code: arenaCode })
 const createSchema = z.object({
   id_quadra: uuid,
   pressed_at: z.iso.datetime({ offset: true, error: 'Informe pressed_at em ISO 8601' }),
@@ -72,23 +73,35 @@ const keysOf = (r: AgentReplay) =>
 export async function agentController(app: FastifyInstance) {
   app.addHook('preHandler', requireAgent)
 
-  // Quadras disponíveis da arena com a câmera ativa (identificador = canal do DVR).
-  app.get('/agent/arenas/:id/config', hidden, async request => {
-    const { id } = parse(idParams, request.params)
-    assertAgentArena(request, id)
-    const arena = await app.pg.query('SELECT id_arena, nome FROM arena WHERE id_arena = $1', [id])
-    if (!arena.rowCount) throw new HttpError(404, 'Arena não encontrada', 'NOT_FOUND')
+  // Quadras disponíveis da arena com a câmera ativa (identificador = canal do DVR) e os patrocinadores de cada uma.
+  // A arena é identificada pelo código (ARENA-XXXX); o UUID fica restrito às junções internas.
+  app.get('/agent/arenas/:code/config', hidden, async request => {
+    const { code } = parse(configParams, request.params)
+    const arena = await app.pg.query('SELECT id_arena, codigo_arena, nome FROM arena WHERE codigo_arena = $1', [code])
+    const arenaId: string = arena.rows[0]?.id_arena ?? ''
+    // Código inexistente ou de outra arena: 403, sem revelar se o código existe.
+    assertAgentArena(request, arenaId)
     const { rows } = await app.pg.query(
-      `SELECT q.id_quadra, q.nome, c.id_camera, c.identificador
+      `SELECT q.id_quadra, q.nome, c.id_camera, c.identificador, ps.patrocinadores
          FROM quadra q
          LEFT JOIN LATERAL (
            SELECT id_camera, identificador FROM camera
             WHERE id_quadra = q.id_quadra AND status = 'ativa'
             ORDER BY identificador LIMIT 1
          ) c ON true
+         -- Patrocinadores vinculados à quadra: o agente aplica os logos como marca d'água no replay.
+         CROSS JOIN LATERAL (
+           SELECT COALESCE(json_agg(json_build_object(
+                    'id_patrocinador', p.id_patrocinador, 'nome', p.nome, 'foto_url', p.foto_url,
+                    'duracao', p.duracao
+                  ) ORDER BY p.nome, p.id_patrocinador), '[]') AS patrocinadores
+             FROM quadra_patrocinador qp
+             JOIN patrocinador p ON p.id_patrocinador = qp.id_patrocinador
+            WHERE qp.id_quadra = q.id_quadra
+         ) ps
         WHERE q.id_arena = $1 AND q.disponivel
         ORDER BY q.nome`,
-      [id],
+      [arenaId],
     )
     return {
       arena: arena.rows[0],
@@ -96,6 +109,7 @@ export async function agentController(app: FastifyInstance) {
         id_quadra: row.id_quadra,
         nome: row.nome,
         camera: row.id_camera ? { id_camera: row.id_camera, identificador: row.identificador } : null,
+        patrocinadores: row.patrocinadores,
       })),
     }
   })
@@ -122,7 +136,7 @@ export async function agentController(app: FastifyInstance) {
         case 'court_not_found': throw new HttpError(404, 'Quadra não encontrada', 'NOT_FOUND')
         case 'forbidden': throw new HttpError(403, 'Quadra pertence a outra arena', 'FORBIDDEN')
         case 'court_unavailable': throw new HttpError(422, 'Quadra indisponível para gerar replay', 'COURT_UNAVAILABLE')
-        case 'min_interval': throw new HttpError(422, 'Intervalo mínimo de 30 segundos entre replays da quadra', 'MIN_INTERVAL')
+        case 'min_interval': throw new HttpError(422, `Intervalo mínimo de ${REPLAY_INTERVAL_SECONDS} segundos entre replays da quadra`, 'MIN_INTERVAL')
       }
     }
     return reply.code(result.created ? 201 : 200).send(toAgentReplay(result.replay))

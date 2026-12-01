@@ -19,11 +19,14 @@ import {
     agentTokenResponseSchema,
 } from '../schemas/api.js'
 import { issueAgentToken } from '../services/agent-token.js'
+import { notify } from '../services/notifications.js'
+import { managerApprovedEmail, managerRejectedEmail } from '../services/email-templates.js'
 
 const security: { [key: string]: string[] }[] = [
     { bearerAuth: [] },
     { cookieAuth: [] },
 ]
+
 
 export async function managementController(app: FastifyInstance) {
     app.get('/admin/metrics', {
@@ -57,9 +60,9 @@ export async function managementController(app: FastifyInstance) {
         const { id } = parse(z.object({ id: uuid }), request.params)
         const result = await issueAgentToken(app.pg, id)
         if (!result.ok) throw new HttpError(404, 'Arena não encontrada', 'NOT_FOUND')
-        const { agentId, arenaId, token, revokedAgents } = result.issued
-        request.log.info({ agentId, arenaId, revokedAgents }, 'Token do agente gerado')
-        return reply.code(201).header('cache-control', 'no-store').send({ agentId, arenaId, token, revokedAgents })
+        const { agentId, arenaId, arenaCode, token, revokedAgents } = result.issued
+        request.log.info({ agentId, arenaId, arenaCode, revokedAgents }, 'Token do agente gerado')
+        return reply.code(201).header('cache-control', 'no-store').send({ agentId, arenaId, arenaCode, token, revokedAgents })
     })
 
     app.get('/manager/metrics', {
@@ -231,7 +234,17 @@ export async function managementController(app: FastifyInstance) {
                 [status, admin.rows[0].id_usuario, id],
             )
 
+            // E-mail do solicitante lido na própria transação (sem conexão extra); o aviso sai depois do COMMIT
+            // (RF-13), sem alterar a resposta se falhar. O guard "status !== PENDING → 409" garante um único
+            // aviso por solicitação, já que o SMTP não tem idempotência.
+            const recipient = (await client.query<{ email: string }>('SELECT email FROM usuario WHERE id_usuario = $1', [managerRequest.id_usuario])).rows[0]?.email
+
             await client.query('COMMIT')
+
+            if (recipient) {
+                await notify(request.log, recipient, status === 'APPROVED' ? managerApprovedEmail() : managerRejectedEmail(),
+                    { flow: 'manager-request', managerRequestId: id, status })
+            }
 
             return reply.code(200).send({
                 id: Number(result.rows[0].id),

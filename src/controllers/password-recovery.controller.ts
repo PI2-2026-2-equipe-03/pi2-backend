@@ -5,25 +5,16 @@ import { hashPassword, verifyPassword } from '../lib/password.js'
 import { authPool } from '../lib/auth.js'
 import { HttpError, parse, strongPassword } from '../http/errors.js'
 import { docOnly } from '../schemas/doc-only.js'
+import { email as emailService } from '../services/email.js'
+import { passwordChangedEmail, passwordRecoveryEmail } from '../services/email-templates.js'
+import { notify } from '../services/notifications.js'
 import { errorSchema, messageSchema, forgotPasswordBodySchema, resetPasswordBodySchema } from '../schemas/api.js'
 
 
 const emailSchema = z.object({ email: z.string().trim().toLowerCase().pipe(z.email({ error: 'Informe um e-mail válido' })) }).strict()
 const resetSchema = z.object({ token: z.string().regex(/^[0-9a-f-]{36}\.\d{6}$/i, 'Informe o token recebido por e-mail'), password: z.string(), passwordConfirmation: z.string() }).strict()
 const tokenHash = (token: string) => createHmac('sha256', process.env.BETTER_AUTH_SECRET!).update(token).digest('hex')
-
-function deliveryUrl() {
-  const configured = process.env.EMAIL_DELIVERY_URL
-
-  if (!configured) throw new HttpError(503, 'O serviço de recuperação de senha não está configurado')
-
-  const url = new URL(configured)
-  const local = process.env.NODE_ENV !== 'production' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new HttpError(503, 'O serviço de e-mail deve usar HTTPS')
-
-  return url
-}
+const RECOVERY_TTL_MINUTES = 10 // RN-07; igual ao expires_at padrão de password_recovery
 
 export async function passwordRecoveryController(app: FastifyInstance) {
   app.post('/auth/forgot-password', {
@@ -35,7 +26,8 @@ export async function passwordRecoveryController(app: FastifyInstance) {
   },
 }, async (request, reply) => {
     const { email } = parse(emailSchema, request.body)
-    const url = deliveryUrl()
+
+    if (!emailService.isConfigured()) throw new HttpError(503, 'O serviço de recuperação de senha não está configurado')
 
     if (!process.env.BETTER_AUTH_SECRET) throw new HttpError(503, 'Configuração de autenticação incompleta')
 
@@ -65,14 +57,13 @@ export async function passwordRecoveryController(app: FastifyInstance) {
         await client.query('UPDATE password_recovery SET used_at=now() WHERE id_auth=$1 AND used_at IS NULL', [user.rows[0].id])
         await client.query('INSERT INTO password_recovery(id,id_auth,token_hash) VALUES($1,$2,$3)', [id,user.rows[0].id,tokenHash(token)])
 
+        // Envio dentro da transação: se falhar, o ROLLBACK descarta o código, que nunca chegou ao usuário.
         try {
-          const response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-            headers: { 'content-type': 'application/json', ...(process.env.EMAIL_DELIVERY_TOKEN ? { authorization: `Bearer ${process.env.EMAIL_DELIVERY_TOKEN}` } : {}) },
-            body: JSON.stringify({ to: email, template: 'password-recovery', token, expiresIn: 600, idempotencyKey: id }),
-          })
-          if (!response.ok) throw new Error('Falha na entrega')
-          await response.body?.cancel()
-        } catch { throw new HttpError(503, 'Não foi possível enviar o e-mail de recuperação. Tente novamente mais tarde') }
+          await emailService.send({ to: email, ...passwordRecoveryEmail({ token, expiresInMinutes: RECOVERY_TTL_MINUTES }) })
+        } catch (error) {
+          request.log.error({ err: error }, 'Falha no envio do e-mail de recuperação de senha')
+          throw new HttpError(503, 'Não foi possível enviar o e-mail de recuperação. Tente novamente mais tarde')
+        }
       }
 
       await client.query('COMMIT')
@@ -113,7 +104,10 @@ export async function passwordRecoveryController(app: FastifyInstance) {
       await client.query('UPDATE password_recovery SET used_at=now() WHERE id_auth=$1 AND used_at IS NULL', [recovery.id_auth])
       await client.query('DELETE FROM "session" WHERE "userId"=$1', [recovery.id_auth])
       await client.query('DELETE FROM auth_login_attempt WHERE email=(SELECT lower(email) FROM "user" WHERE id=$1)', [recovery.id_auth])
+      const owner = await client.query<{ email: string }>('SELECT email FROM "user" WHERE id=$1', [recovery.id_auth])
       await client.query('COMMIT')
+      // Aviso de senha alterada só no caminho de sucesso, depois do COMMIT; falha no envio não muda a resposta.
+      if (owner.rows[0]) await notify(request.log, owner.rows[0].email, passwordChangedEmail(), { flow: 'password-reset' })
       return reply.code(200).send({ message: 'Senha redefinida com sucesso' })
     } catch (error) { await client.query('ROLLBACK'); throw error }
     finally { client.release() }

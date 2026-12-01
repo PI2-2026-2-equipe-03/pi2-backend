@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { applyDatabaseScripts } from './database-setup.js'
 import type { FastifyInstance } from 'fastify'
-import { createServer } from 'node:http'
+import type { MockInstance } from 'vitest'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
@@ -15,13 +15,14 @@ const adminPool = new Pool({ connectionString: process.env.TEST_DATABASE_URL })
 const databaseName = `b302_test_${randomUUID().replaceAll('-', '')}`
 const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
 databaseUrl.pathname = '/' + databaseName
-const deliveries: Array<{ to: string; token: string; expiresIn: number }> = []
-const mailReceiver = createServer(async (request, response) => {
-    let body = ''
-    for await (const chunk of request) body += chunk
-    deliveries.push(JSON.parse(body))
-    response.writeHead(204).end()
-})
+// E-mail: SMTP fictício e envio substituído por vi.spyOn; as mensagens enviadas ficam em `deliveries`.
+const smtpEnv = { SMTP_HOST: 'smtp.test.invalid', SMTP_PORT: '465', SMTP_USER: 'test', SMTP_PASS: 'test', EMAIL_FROM: 'Repeteco <teste@b302.example>' }
+type Delivery = { to: string; subject: string; html: string; text: string; token: string | null }
+const deliveries: Delivery[] = []
+// O e-mail de recuperação leva o token no link /reset-password?token=...
+const recoveryToken = (text: string) => { const match = text.match(/token=(\S+)/); return match ? decodeURIComponent(match[1]!) : null }
+let sendEmail: MockInstance
+const changedNotices = (to: string) => deliveries.filter(message => message.to === to && message.subject.includes('senha foi alterada')).length
 // Credenciais fictícias: as operações do storage são substituídas por vi.spyOn nos testes.
 const s3Env = { S3_ENDPOINT: 'https://r2.test.invalid', S3_BUCKET: 'replays-test', S3_ACCESS_KEY_ID: 'test', S3_SECRET_ACCESS_KEY: 'test' }
 const clearS3Env = () => { for (const key of Object.keys(s3Env)) delete process.env[key] }
@@ -50,13 +51,21 @@ async function account(name: string, phone: string) {
 }
 
 beforeAll(async () => {
-    await new Promise<void>(resolve => mailReceiver.listen(0, '127.0.0.1', resolve))
-    const address = mailReceiver.address() as { port: number }
-    process.env.EMAIL_DELIVERY_URL = `http://127.0.0.1:${address.port}/deliver`
+    // A suíte não depende do .env de dev: ambiente de teste fixo e sem credenciais reais do R2.
+    // Quem precisa de storage aplica o s3Env fictício e substitui as operações com vi.spyOn.
+    process.env.NODE_ENV = 'test'
+    clearS3Env()
+    Object.assign(process.env, smtpEnv)
+    delete process.env.EMAIL_SUPPORT
+    const { email } = await import('../services/email.js')
+    sendEmail = vi.spyOn(email, 'send').mockImplementation(async message => {
+        deliveries.push({ ...message, token: recoveryToken(message.text) })
+        return { id: `teste-${deliveries.length}` }
+    })
     await adminPool.query(`CREATE DATABASE "${databaseName}"`)
     db = new Pool({ connectionString: databaseUrl.toString() })
     await applyDatabaseScripts(db)
-    process.env.AUTH_DATABASE_URL = process.env.REPLAY_DATABASE_URL = process.env.DATABASE_URL = databaseUrl.toString()
+    process.env.DATABASE_URL = databaseUrl.toString()
     process.env.BETTER_AUTH_URL = 'http://localhost:3000'
     process.env.BETTER_AUTH_SECRET = randomUUID() + randomUUID()
 
@@ -87,7 +96,6 @@ afterAll(async () => {
     if (db) await db.end()
     await adminPool.query(`DROP DATABASE IF EXISTS "${databaseName}"`)
     await adminPool.end()
-    await new Promise<void>((resolve, reject) => mailReceiver.close(error => error ? reject(error) : resolve()))
 })
 
 describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
@@ -146,10 +154,55 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
     it('lista arenas e quadras com filtros reais e rejeita tipos inválidos', async () => {
         const arenas = await app.inject('/api/arenas?q=B302&cidade=Fortaleza')
         expect(arenas.json().data[0].id).toBe(arenaId)
+
+
+
+
+
+
+
+
+        // Paginação e metadados
+const primeiraPagina = await app.inject(
+    '/api/arenas?q=B302&cidade=Fortaleza&page=1&limit=1'
+)
+
+expect(primeiraPagina.statusCode).toBe(200)
+expect(primeiraPagina.json().data).toHaveLength(1)
+expect(primeiraPagina.json().pagination).toMatchObject({
+    total: 1,
+    totalPages: 1,
+    currentPage: 1,
+    limit: 1,
+})
+
+// Página vazia deve preservar o total encontrado
+const paginaVazia = await app.inject(
+    '/api/arenas?q=B302&cidade=Fortaleza&page=2&limit=1'
+)
+
+expect(paginaVazia.statusCode).toBe(200)
+expect(paginaVazia.json().data).toHaveLength(0)
+expect(paginaVazia.json().pagination.total).toBe(1)
+
+expect((await app.inject('/api/arenas?page=0')).statusCode).toBe(400)
+expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
         const courts = await app.inject(`/api/courts?arenaId=${arenaId}&disponivel=true`)
         expect(courts.json().data[0].id).toBe(courtId)
         expect((await app.inject('/api/arenas?q[x]=foo')).statusCode).toBe(400)
         expect((await app.inject('/api/courts?disponivel=talvez')).statusCode).toBe(400)
+    })
+    it('gera códigos de arena únicos no formato ARENA-XXXX e rejeita formatos inválidos', async () => {
+        const pattern = /^ARENA-[2-9A-HJ-NP-Z]{4}$/
+        const arenas = await app.inject('/api/arenas?q=B302')
+        expect(arenas.json().data[0].codigo).toMatch(pattern)
+        // Arenas do seed (preenchidas pela migração) e as criadas nos testes recebem código pelo DEFAULT.
+        const { rows } = await db.query('SELECT codigo_arena FROM arena')
+        expect(rows.every(row => pattern.test(row.codigo_arena))).toBe(true)
+        expect(new Set(rows.map(row => row.codigo_arena)).size).toBe(rows.length)
+        const generated = (await db.query('SELECT gerar_codigo_arena() AS codigo FROM generate_series(1, 2000)')).rows
+        expect(generated.every(row => pattern.test(row.codigo))).toBe(true)
+        await expect(db.query(`UPDATE arena SET codigo_arena='ARENA-0O1I' WHERE id_arena=$1`, [arenaId])).rejects.toMatchObject({ code: '23514' })
     })
     it('métricas negam perfis indevidos e retornam agregações reais', async () => {
         expect((await app.inject({ url: '/api/admin/metrics', headers: bearer(manager.token) })).statusCode).toBe(403)
@@ -249,13 +302,24 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         expect(persisted.rows[0].status).toBe('APPROVED')
         expect(persisted.rows[0].analisado_em).not.toBeNull()
 
-        const repeated = await app.inject({
-            method: 'PATCH',
-            url: `/api/manager-requests/${createdId}`,
-            headers: bearer(admin.token),
-            payload: { status: 'REJECTED' },
-        })
-        expect(repeated.statusCode).toBe(409)
+        // RF-13: o gestor aprovado recebe o e-mail de confirmação.
+        const notice = deliveries.at(-1)!
+        expect(notice.to).toBe('atleta@b302.example')
+        expect(notice.subject).toContain('aprovado')
+        expect(notice.html).toContain('href="http://localhost:3000/admin"')
+
+        // Duplo clique: a solicitação já analisada responde 409 e não dispara outro e-mail.
+        const sentBefore = deliveries.length
+        for (const repeatedStatus of ['APPROVED', 'REJECTED']) {
+            const repeated = await app.inject({
+                method: 'PATCH',
+                url: `/api/manager-requests/${createdId}`,
+                headers: bearer(admin.token),
+                payload: { status: repeatedStatus },
+            })
+            expect(repeated.statusCode).toBe(409)
+        }
+        expect(deliveries).toHaveLength(sentBefore)
 
         const missing = await app.inject({
             method: 'PATCH',
@@ -264,6 +328,46 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
             payload: { status: 'REJECTED' },
         })
         expect(missing.statusCode).toBe(404)
+    })
+    it('falha no e-mail não desfaz a aprovação, e a recusa envia o aviso de recusa', async () => {
+        const request = async (name: string, phone: string, cpf: string) => {
+            const requester = await account(name, phone)
+            const created = await app.inject({
+                method: 'POST', url: '/api/manager-requests', headers: bearer(requester.token),
+                payload: { cpf, companyName: `Arena ${name}`, courtQuantity: 1, address: { street: 'Rua Teste, 1', neighborhood: 'Centro', zipCode: '60000000', city: 'Fortaleza', state: 'CE' } },
+            })
+            expect(created.statusCode, created.body).toBe(201)
+            return created.json().id as number
+        }
+        const analyze = (id: number, status: 'APPROVED' | 'REJECTED') =>
+            app.inject({ method: 'PATCH', url: `/api/manager-requests/${id}`, headers: bearer(admin.token), payload: { status } })
+
+        const approvedId = await request('gestorsemaviso', '85911110001', '11144477735')
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        const approved = await analyze(approvedId, 'APPROVED')
+        expect(approved.statusCode, approved.body).toBe(200)
+        const promoted = await db.query(`SELECT 1 FROM gestor_arena ga JOIN manager_request mr ON mr.id_usuario = ga.id_usuario WHERE mr.id = $1 AND mr.status = 'APPROVED'`, [approvedId])
+        expect(promoted.rowCount).toBe(1)
+
+        const rejectedId = await request('gestorrecusado', '85911110002', '39053344705')
+        const sentBefore = deliveries.length
+        const rejected = await analyze(rejectedId, 'REJECTED')
+        expect(rejected.statusCode, rejected.body).toBe(200)
+        expect(deliveries).toHaveLength(sentBefore + 1)
+        expect(deliveries.at(-1)!.to).toBe('gestorrecusado@b302.example')
+        expect(deliveries.at(-1)!.subject).toContain('Sobre o seu cadastro de gestor')
+        expect(deliveries.at(-1)!.html).toContain('href="http://localhost:3000/app/solicitar-gestor"')
+    })
+    it('cadastro envia boas-vindas, e a falha no envio não impede o cadastro', async () => {
+        await account('boasvindas', '85911110004')
+        const welcome = deliveries.at(-1)!
+        expect(welcome.to).toBe('boasvindas@b302.example')
+        expect(welcome.subject).toContain('Que bom ter você')
+
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        await account('semboasvindas', '85911110005')
+        const created = await db.query(`SELECT 1 FROM usuario WHERE email = 'semboasvindas@b302.example'`)
+        expect(created.rowCount).toBe(1)
     })
     it('cadastra e vincula patrocinador, detecta duplicidade e impede vínculo com quadra alheia', async () => {
         const payload = { name: 'Patrocínio B302', imageUrl: 'https://example.com/logo.png', duration: 10, value: 500, courtIds: [courtId] }
@@ -310,6 +414,45 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         const response = await app.inject({ url: `/api/replays?courtId=${courtId}&city=Fortaleza&time=14:15`, headers: bearer(user.token) })
         expect(response.statusCode, response.body).toBe(200)
         expect(response.json().data.map((item: { id: string }) => item.id)).toEqual([availableId])
+
+
+
+
+
+        // Paginação combinada com filtros de replay
+const primeiraPagina = await app.inject({
+    url: `/api/replays?courtId=${courtId}&city=Fortaleza&courtName=Quadra%20B302&time=14:15&page=1&limit=1`,
+    headers: bearer(user.token),
+})
+
+expect(primeiraPagina.statusCode, primeiraPagina.body).toBe(200)
+expect(primeiraPagina.json().data).toHaveLength(1)
+expect(primeiraPagina.json().data[0].id).toBe(availableId)
+expect(primeiraPagina.json().pagination).toMatchObject({
+    total: 1,
+    totalPages: 1,
+    currentPage: 1,
+    limit: 1,
+})
+
+const paginaVazia = await app.inject({
+    url: `/api/replays?courtId=${courtId}&city=Fortaleza&courtName=Quadra%20B302&time=14:15&page=2&limit=1`,
+    headers: bearer(user.token),
+})
+
+expect(paginaVazia.statusCode).toBe(200)
+expect(paginaVazia.json().data).toHaveLength(0)
+expect(paginaVazia.json().pagination.total).toBe(1)
+
+expect((await app.inject({
+    url: '/api/replays?page=0',
+    headers: bearer(user.token),
+})).statusCode).toBe(400)
+
+expect((await app.inject({
+    url: '/api/replays?limit=101',
+    headers: bearer(user.token),
+})).statusCode).toBe(400)
     })
 
 
@@ -361,29 +504,243 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         const metrics = await app.inject({ url: '/api/admin/metrics', headers: bearer(admin.token) })
         expect(metrics.json().mostAccessedCourts[0]).toMatchObject({ courtId, accesses: 1 })
     })
+
+
     it('exclusão exige motivo e perfil e grava mudança/auditoria atomicamente', async () => {
-        expect((await app.inject({ method: 'DELETE', url: `/api/replays/${availableId}`, headers: bearer(manager.token), payload: { reason: '' } })).statusCode).toBe(400)
-        expect((await app.inject({ method: 'DELETE', url: `/api/replays/${availableId}`, headers: bearer(user.token), payload: { reason: 'Teste sem permissão' } })).statusCode).toBe(403)
-        const response = await app.inject({ method: 'DELETE', url: `/api/replays/${availableId}`, headers: bearer(manager.token), payload: { reason: 'Solicitação do proprietário' } })
+        // Motivo obrigatório.
+        expect((await app.inject({
+            method: 'DELETE',
+            url: `/api/replays/${availableId}`,
+            headers: bearer(manager.token),
+            payload: { reason: '' },
+        })).statusCode).toBe(400)
+
+        // Motivo com menos de 3 caracteres.
+        expect((await app.inject({
+            method: 'DELETE',
+            url: `/api/replays/${availableId}`,
+            headers: bearer(manager.token),
+            payload: { reason: 'ab' },
+        })).statusCode).toBe(400)
+
+        // Motivo com mais de 500 caracteres.
+        expect((await app.inject({
+            method: 'DELETE',
+            url: `/api/replays/${availableId}`,
+            headers: bearer(manager.token),
+            payload: { reason: 'a'.repeat(501) },
+        })).statusCode).toBe(400)
+
+        // Atleta não pode excluir replay.
+        expect((await app.inject({
+            method: 'DELETE',
+            url: `/api/replays/${availableId}`,
+            headers: bearer(user.token),
+            payload: { reason: 'Teste sem permissão' },
+        })).statusCode).toBe(403)
+
+        // Gestor proprietário pode excluir.
+        const response = await app.inject({
+            method: 'DELETE',
+            url: `/api/replays/${availableId}`,
+            headers: bearer(manager.token),
+            payload: { reason: 'Solicitação do proprietário' },
+        })
+
         expect(response.statusCode, response.body).toBe(200)
-        expect((await db.query('SELECT status,arquivo_url FROM replay WHERE id_replay=$1', [availableId])).rows[0]).toEqual({ status: 'excluido', arquivo_url: null })
-        expect((await db.query('SELECT id_auth,motivo FROM replay_auditoria WHERE id_replay=$1', [availableId])).rows[0]).toMatchObject({ id_auth: manager.id, motivo: 'Solicitação do proprietário' })
-        expect((await app.inject({ url: `/api/replays/${availableId}/download`, headers: bearer(user.token) })).statusCode).toBe(404)
-        expect((await app.inject({ method: 'DELETE', url: `/api/replays/${availableId}`, headers: bearer(manager.token), payload: { reason: 'Novamente' } })).statusCode).toBe(404)
+
+        // Confirma exclusão lógica e remoção da URL pública.
+        const persisted = await db.query(
+            'SELECT status, arquivo_url FROM replay WHERE id_replay=$1',
+            [availableId],
+        )
+
+        expect(persisted.rows[0]).toEqual({
+            status: 'excluido',
+            arquivo_url: null,
+        })
+
+        // Confirma o registro de auditoria.
+        const audit = await db.query(
+            'SELECT id_auth, motivo FROM replay_auditoria WHERE id_replay=$1',
+            [availableId],
+        )
+
+        expect(audit.rows[0]).toMatchObject({
+            id_auth: manager.id,
+            motivo: 'Solicitação do proprietário',
+        })
+
+        // Replay excluído não pode mais ser baixado.
+        expect((await app.inject({
+            url: `/api/replays/${availableId}/download`,
+            headers: bearer(user.token),
+        })).statusCode).toBe(404)
+
+        // Não permite excluir novamente.
+        expect((await app.inject({
+            method: 'DELETE',
+            url: `/api/replays/${availableId}`,
+            headers: bearer(manager.token),
+            payload: { reason: 'Novamente' },
+        })).statusCode).toBe(404)
     })
-    it('administrador também pode excluir replay de outra quadra', async () => {
-        const response = await app.inject({ method: 'DELETE', url: `/api/replays/${createdId}`, headers: bearer(admin.token), payload: { reason: 'Moderação administrativa' } })
+
+    it('impede gestor de excluir replay de outra arena', async () => {
+        const anotherManager = await account('outrogestor', '85911118888')
+
+        await db.query(
+            `INSERT INTO gestor_arena(id_usuario, razao_social, cpf, endereco)
+             SELECT id_usuario, 'Outra Arena', '12345678902', 'Rua Teste'
+             FROM usuario_auth
+             WHERE id_auth=$1`,
+            [anotherManager.id],
+        )
+
+        const anotherArena = await db.query(
+            `INSERT INTO arena(id_gestor, nome, cidade, endereco)
+             SELECT id_usuario, 'Outra Arena', 'Fortaleza', 'Rua Teste'
+             FROM usuario_auth
+             WHERE id_auth=$1
+             RETURNING id_arena`,
+            [anotherManager.id],
+        )
+
+        const anotherCourt = await db.query(
+            `INSERT INTO quadra(id_arena, nome)
+             VALUES($1, 'Outra Quadra')
+             RETURNING id_quadra`,
+            [anotherArena.rows[0].id_arena],
+        )
+
+        const replay = await db.query(
+            `INSERT INTO replay(
+                id_quadra,
+                arquivo_url,
+                data_geracao,
+                hora_geracao,
+                status,
+                criado_em,
+                expira_em
+            )
+            VALUES(
+                $1,
+                'https://example.com/outro.mp4',
+                CURRENT_DATE,
+                '15:00',
+                'disponivel',
+                now(),
+                now() + INTERVAL '5 days'
+            )
+            RETURNING id_replay`,
+            [anotherCourt.rows[0].id_quadra],
+        )
+
+        const replayId = replay.rows[0].id_replay
+
+        // O gestor original tenta excluir o replay da outra arena.
+        const response = await app.inject({
+            method: 'DELETE',
+            url: `/api/replays/${replayId}`,
+            headers: bearer(manager.token),
+            payload: { reason: 'Tentativa não autorizada' },
+        })
+
+        expect(response.statusCode, response.body).toBe(403)
+
+        // O replay continua intacto.
+        const persisted = await db.query(
+            'SELECT status, arquivo_url FROM replay WHERE id_replay=$1',
+            [replayId],
+        )
+
+        expect(persisted.rows[0]).toMatchObject({
+            status: 'disponivel',
+            arquivo_url: 'https://example.com/outro.mp4',
+        })
+
+        // Uma tentativa sem autorização não deve gerar auditoria.
+        const audit = await db.query(
+            'SELECT id FROM replay_auditoria WHERE id_replay=$1',
+            [replayId],
+        )
+
+        expect(audit.rowCount).toBe(0)
+    })
+
+    it('administrador pode excluir replay e registra auditoria', async () => {
+        const response = await app.inject({
+            method: 'DELETE',
+            url: `/api/replays/${createdId}`,
+            headers: bearer(admin.token),
+            payload: { reason: 'Moderação administrativa' },
+        })
+
         expect(response.statusCode, response.body).toBe(200)
+
+        // Confirma a exclusão lógica.
+        const persisted = await db.query(
+            'SELECT status, arquivo_url FROM replay WHERE id_replay=$1',
+            [createdId],
+        )
+
+        expect(persisted.rows[0]).toEqual({
+            status: 'excluido',
+            arquivo_url: null,
+        })
+
+        // Confirma que a auditoria identifica o administrador.
+        const audit = await db.query(
+            'SELECT id_auth, motivo FROM replay_auditoria WHERE id_replay=$1',
+            [createdId],
+        )
+
+        expect(audit.rows[0]).toMatchObject({
+            id_auth: admin.id,
+            motivo: 'Moderação administrativa',
+        })
     })
-    it('expira sessão após inatividade e renova por atividade', async () => {
-        const before = (await db.query('SELECT "expiresAt" FROM "session" WHERE token=$1', [user.token])).rows[0].expiresAt
-        await db.query(`UPDATE "session" SET "expiresAt"=now()+INTERVAL '2 minutes',"updatedAt"=now()-INTERVAL '28 minutes' WHERE token=$1`, [user.token])
-        expect((await app.inject({ url: '/api/replays', headers: bearer(user.token) })).statusCode).toBe(200)
-        const after = (await db.query('SELECT "expiresAt" FROM "session" WHERE token=$1', [user.token])).rows[0].expiresAt
-        expect(after.getTime()).toBeGreaterThanOrEqual(before.getTime())
-        await db.query(`UPDATE "session" SET "expiresAt"=now()-INTERVAL '1 second' WHERE token=$1`, [user.token])
-        expect((await app.inject({ url: '/api/replays', headers: bearer(user.token) })).statusCode).toBe(401)
-    })
+
+   it('expira sessão após inatividade e renova por atividade', async () => {
+    const expiringUser = await account('sessaoexpira', '85911119991')
+
+    const before = (await db.query(
+        'SELECT "expiresAt" FROM "session" WHERE token=$1',
+        [expiringUser.token],
+    )).rows[0].expiresAt
+
+    await db.query(
+        `UPDATE "session"
+         SET "expiresAt"=now()+INTERVAL '2 minutes',
+             "updatedAt"=now()-INTERVAL '28 minutes'
+         WHERE token=$1`,
+        [expiringUser.token],
+    )
+
+    expect((await app.inject({
+        url: '/api/replays',
+        headers: bearer(expiringUser.token),
+    })).statusCode).toBe(200)
+
+    const after = (await db.query(
+        'SELECT "expiresAt" FROM "session" WHERE token=$1',
+        [expiringUser.token],
+    )).rows[0].expiresAt
+
+    expect(after.getTime()).toBeGreaterThanOrEqual(before.getTime())
+
+    await db.query(
+        `UPDATE "session"
+         SET "expiresAt"=now()-INTERVAL '1 second'
+         WHERE token=$1`,
+        [expiringUser.token],
+    )
+
+    expect((await app.inject({
+        url: '/api/replays',
+        headers: bearer(expiringUser.token),
+    })).statusCode).toBe(401)
+})
     it('rejeita inatividade acima de 30 minutos mesmo com expiração absoluta no futuro', async () => {
         const idle = await account('inativo', '85911117777')
         await db.query(`UPDATE "session" SET "updatedAt"=now()-INTERVAL '31 minutes',"expiresAt"=now()+INTERVAL '1 hour' WHERE token=$1`, [idle.token])
@@ -403,21 +760,32 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         const response = await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'recuperacao@b302.example' } })
         expect(response.statusCode, response.body).toBe(200)
         const message = deliveries.at(-1)!
-        expect(message.expiresIn).toBe(600)
-        expect(response.body).not.toContain(message.token)
+        expect(message.to).toBe('recuperacao@b302.example')
+        expect(message.text).toContain('10 minutos')
+        expect(message.html).toContain('http://localhost:3000/reset-password?token=')
+        const token = message.token!
+        expect(token).toMatch(/^[0-9a-f-]{36}\.\d{6}$/)
+        expect(response.body).not.toContain(token)
+        const sentBefore = deliveries.length
         const unknown = await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'desconhecido@b302.example' } })
         expect(unknown.json()).toEqual(response.json())
-        const stored = (await db.query('SELECT token_hash FROM password_recovery WHERE id=$1', [message.token.split('.')[0]])).rows[0]
-        expect(stored.token_hash).not.toBe(message.token)
+        expect(deliveries).toHaveLength(sentBefore)
+        const stored = (await db.query('SELECT token_hash FROM password_recovery WHERE id=$1', [token.split('.')[0]])).rows[0]
+        expect(stored.token_hash).not.toBe(token)
     })
     it('recuperação rejeita senha anterior e consome o código uma única vez, revogando sessões', async () => {
-        const token = deliveries.at(-1)!.token
+        const token = deliveries.at(-1)!.token!
         const payload = { token, password, passwordConfirmation: password }
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload })).statusCode).toBe(422)
+        expect(changedNotices('recuperacao@b302.example')).toBe(0)
         const next = 'NovaSenha@2026Segura'
         const response = await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { ...payload, password: next, passwordConfirmation: next } })
         expect(response.statusCode, response.body).toBe(200)
+        // Só o caminho de sucesso avisa a troca de senha, e uma única vez.
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
+        expect(deliveries.at(-1)!.text).not.toContain(token)
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { ...payload, password: next, passwordConfirmation: next } })).statusCode).toBe(401)
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
         const sessions = await db.query(`SELECT 1 FROM "session" s JOIN "user" u ON u.id=s."userId" WHERE u.email='recuperacao@b302.example'`)
         expect(sessions.rowCount).toBe(0)
         expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'recuperacao@b302.example', password: next } })).statusCode).toBe(200)
@@ -425,16 +793,18 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
     it('código expira em 10 minutos e três códigos incorretos bloqueiam a recuperação', async () => {
         const requestReset = () => app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'recuperacao@b302.example' } })
         expect((await requestReset()).statusCode).toBe(200)
-        let token = deliveries.at(-1)!.token
+        let token = deliveries.at(-1)!.token!
         await db.query(`UPDATE password_recovery SET expires_at=now()-INTERVAL '1 second' WHERE id=$1`, [token.split('.')[0]])
         const next = 'OutraSenha@2026'
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: next, passwordConfirmation: next } })).statusCode).toBe(401)
         expect((await requestReset()).statusCode).toBe(200)
-        token = deliveries.at(-1)!.token
+        token = deliveries.at(-1)!.token!
         const wrong = token.slice(0, -1) + (token.endsWith('0') ? '1' : '0')
         for (let i = 1; i <= 3; i++) expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token: wrong, password: next, passwordConfirmation: next } })).statusCode).toBe(i === 3 ? 429 : 401)
         expect((await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: next, passwordConfirmation: next } })).statusCode).toBe(429)
         expect((await requestReset()).statusCode).toBe(429)
+        // Código expirado e tentativas esgotadas não avisam troca de senha (só o aviso do teste anterior).
+        expect(changedNotices('recuperacao@b302.example')).toBe(1)
     })
     it('não permite alterar telefone por uma rota nativa sem a política de unicidade', async () => {
         const response = await app.inject({ method: 'POST', url: '/api/auth/update-user', headers: bearer(manager.token), payload: { phone: '(85) 91111-3333' } })
@@ -450,11 +820,48 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         expect(native.json().error.code).toBe('VALIDATION_ERROR')
     })
     it('sem serviço de e-mail configurado retorna 503 sem prometer entrega', async () => {
-        const url = process.env.EMAIL_DELIVERY_URL
-        delete process.env.EMAIL_DELIVERY_URL
+        const sentBefore = deliveries.length
+        delete process.env.SMTP_HOST
         try {
             expect((await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'recuperacao@b302.example' } })).statusCode).toBe(503)
-        } finally { process.env.EMAIL_DELIVERY_URL = url }
+        } finally { process.env.SMTP_HOST = smtpEnv.SMTP_HOST }
+        expect(deliveries).toHaveLength(sentBefore)
+    })
+    it('falha no envio da recuperação retorna 503 e descarta o código gerado', async () => {
+        await account('falhaenvio', '85911110003')
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        const response = await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'falhaenvio@b302.example' } })
+        expect(response.statusCode, response.body).toBe(503)
+        const codes = await db.query(`SELECT 1 FROM password_recovery pr JOIN "user" u ON u.id = pr.id_auth WHERE u.email = 'falhaenvio@b302.example'`)
+        expect(codes.rowCount).toBe(0)
+        const requests = await db.query(`SELECT 1 FROM password_recovery_request WHERE email = 'falhaenvio@b302.example'`)
+        expect(requests.rowCount).toBe(0)
+    })
+    it('falha no aviso de senha alterada não desfaz a redefinição', async () => {
+        await account('avisofalha', '85911110006')
+        expect((await app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'avisofalha@b302.example' } })).statusCode).toBe(200)
+        const token = deliveries.at(-1)!.token!
+        const next = 'Redefinida@2026Ok'
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponível'))
+        const response = await app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: next, passwordConfirmation: next } })
+        expect(response.statusCode, response.body).toBe(200)
+        expect((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'avisofalha@b302.example', password: next } })).statusCode).toBe(200)
+    })
+    it('troca de senha pelo Better Auth (/change-password) avisa o titular', async () => {
+        const owner = await account('trocasenha', '85911110007')
+        const response = await app.inject({
+            method: 'POST', url: '/api/auth/change-password', headers: bearer(owner.token),
+            payload: { currentPassword: password, newPassword: 'Trocada@2026Segura' },
+        })
+        expect(response.statusCode, response.body).toBe(200)
+        expect(changedNotices('trocasenha@b302.example')).toBe(1)
+
+        const wrong = await app.inject({
+            method: 'POST', url: '/api/auth/change-password', headers: bearer(owner.token),
+            payload: { currentPassword: 'SenhaErrada@2026', newPassword: 'Outra@2026Segura' },
+        })
+        expect(wrong.statusCode).not.toBe(200)
+        expect(changedNotices('trocasenha@b302.example')).toBe(1)
     })
 
     it('retenção apaga vídeo e miniatura no storage, preserva a fila e repete após falha', async () => {
@@ -512,6 +919,221 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
             await writeFile('docs/evidencias/b302-postman-resultados.json', JSON.stringify(sanitized, null, 2) + '\n')
         }, 30000)
 
+    describe('B6-19 — CRUD e gestão de quadras e câmeras', () => {
+        let foreignArenaId: string
+        let foreignCourtId: string
+        let foreignCameraId: string
+        let createdCourtId: string
+
+        beforeAll(async () => {
+            const suffix = Date.now().toString().slice(-8)
+            const otherManager = await account(
+                `outrogestor-${suffix}`,
+                `859${suffix}`
+            )
+
+            await db.query(
+                `INSERT INTO gestor_arena(id_usuario, razao_social, cpf, endereco)
+                 SELECT id_usuario, 'Outra Arena', $2, 'Rua Teste'
+                 FROM usuario_auth WHERE id_auth = $1`,
+                [otherManager.id, `000${suffix}`]
+            )
+
+            const arena = await db.query(
+                `INSERT INTO arena(id_gestor, nome, cidade, endereco)
+                 SELECT id_usuario, 'Arena de Outro Gestor', 'Fortaleza', 'Rua Teste'
+                 FROM usuario_auth WHERE id_auth = $1
+                 RETURNING id_arena`,
+                [otherManager.id]
+            )
+            foreignArenaId = arena.rows[0].id_arena
+
+            const court = await db.query(
+                `INSERT INTO quadra(id_arena, nome)
+                 VALUES ($1, 'Quadra de Outro Gestor')
+                 RETURNING id_quadra`,
+                [foreignArenaId]
+            )
+            foreignCourtId = court.rows[0].id_quadra
+
+            const camera = await db.query(
+                `INSERT INTO camera(id_quadra, identificador)
+                 VALUES ($1, 'Camera de Outro Gestor')
+                 RETURNING id_camera`,
+                [foreignCourtId]
+            )
+            foreignCameraId = camera.rows[0].id_camera
+        })
+
+        it('exige autenticação para cadastrar e excluir quadras e câmeras', async () => {
+            const requests = [
+                { method: 'POST', url: '/api/courts', payload: { arenaId, nome: 'Quadra sem autenticação' } },
+                { method: 'DELETE', url: `/api/courts/${courtId}` },
+                { method: 'POST', url: '/api/cameras', payload: { quadraId: courtId, identificador: 'Camera sem autenticação' } },
+                { method: 'DELETE', url: `/api/cameras/${foreignCameraId}` },
+            ] as const
+
+            for (const request of requests) {
+                expect(
+                    (await app.inject(request)).statusCode,
+                    `${request.method} ${request.url}`
+                ).toBe(401)
+            }
+        })
+
+        it('permite ao gestor cadastrar quadra na própria arena', async () => {
+            const response = await app.inject({
+                method: 'POST',
+                url: '/api/courts',
+                headers: bearer(manager.token),
+                payload: { arenaId, nome: 'Quadra B6-19' },
+            })
+
+            expect(response.statusCode, response.body).toBe(201)
+            expect(response.json().data).toMatchObject({
+                arenaId,
+                nome: 'Quadra B6-19',
+                disponivel: true,
+            })
+
+            createdCourtId = response.json().data.id
+        })
+
+        it('impede o gestor de cadastrar quadra em arena de terceiros', async () => {
+            const response = await app.inject({
+                method: 'POST',
+                url: '/api/courts',
+                headers: bearer(manager.token),
+                payload: { arenaId: foreignArenaId, nome: 'Quadra não autorizada' },
+            })
+
+            expect(response.statusCode).toBe(403)
+        })
+
+        it('impede atleta de cadastrar quadra ou câmera', async () => {
+            const courtResponse = await app.inject({
+                method: 'POST',
+                url: '/api/courts',
+                headers: bearer(user.token),
+                payload: { arenaId, nome: 'Quadra de atleta' },
+            })
+
+            const cameraResponse = await app.inject({
+                method: 'POST',
+                url: '/api/cameras',
+                headers: bearer(user.token),
+                payload: { quadraId: courtId, identificador: 'Camera de atleta' },
+            })
+
+            expect(courtResponse.statusCode, courtResponse.body).toBe(403)
+            expect(cameraResponse.statusCode, cameraResponse.body).toBe(403)
+        })
+
+        it('permite cadastrar e excluir câmera da própria arena', async () => {
+            const created = await app.inject({
+                method: 'POST',
+                url: '/api/cameras',
+                headers: bearer(manager.token),
+                payload: {
+                    quadraId: createdCourtId,
+                    identificador: 'Camera B6-19',
+                },
+            })
+
+            expect(created.statusCode, created.body).toBe(201)
+            expect(created.json().data).toMatchObject({
+                quadraId: createdCourtId,
+                identificador: 'Camera B6-19',
+                status: 'ativa',
+            })
+
+            const cameraId = created.json().data.id
+
+            const deleted = await app.inject({
+                method: 'DELETE',
+                url: `/api/cameras/${cameraId}`,
+                headers: bearer(manager.token),
+            })
+
+            expect(deleted.statusCode, deleted.body).toBe(200)
+            expect(deleted.json().message).toBe('Câmera excluída com sucesso')
+
+            const persisted = await db.query(
+                'SELECT 1 FROM camera WHERE id_camera = $1',
+                [cameraId]
+            )
+            expect(persisted.rowCount).toBe(0)
+        })
+
+        it('impede cadastrar câmera em quadra de outra arena', async () => {
+            const response = await app.inject({
+                method: 'POST',
+                url: '/api/cameras',
+                headers: bearer(manager.token),
+                payload: {
+                    quadraId: foreignCourtId,
+                    identificador: 'Camera não autorizada',
+                },
+            })
+
+            expect(response.statusCode).toBe(403)
+        })
+
+        it('impede excluir câmera e quadra de outra arena', async () => {
+            const cameraResponse = await app.inject({
+                method: 'DELETE',
+                url: `/api/cameras/${foreignCameraId}`,
+                headers: bearer(manager.token),
+            })
+
+            const courtResponse = await app.inject({
+                method: 'DELETE',
+                url: `/api/courts/${foreignCourtId}`,
+                headers: bearer(manager.token),
+            })
+
+            expect(cameraResponse.statusCode).toBe(403)
+            expect(courtResponse.statusCode).toBe(403)
+
+            expect((await db.query(
+                'SELECT 1 FROM camera WHERE id_camera = $1',
+                [foreignCameraId]
+            )).rowCount).toBe(1)
+
+            expect((await db.query(
+                'SELECT 1 FROM quadra WHERE id_quadra = $1',
+                [foreignCourtId]
+            )).rowCount).toBe(1)
+        })
+
+        it('impede excluir quadra que possui replays', async () => {
+            const response = await app.inject({
+                method: 'DELETE',
+                url: `/api/courts/${courtId}`,
+                headers: bearer(manager.token),
+            })
+
+            expect(response.statusCode).toBe(409)
+            expect(response.json().error.message).toContain('possui replays')
+        })
+
+        it('permite excluir quadra própria sem replays', async () => {
+            const response = await app.inject({
+                method: 'DELETE',
+                url: `/api/courts/${createdCourtId}`,
+                headers: bearer(manager.token),
+            })
+
+            expect(response.statusCode, response.body).toBe(200)
+            expect(response.json().message).toBe('Quadra excluída com sucesso')
+
+            const persisted = await db.query(
+                'SELECT 1 FROM quadra WHERE id_quadra = $1',
+                [createdCourtId]
+            )
+            expect(persisted.rowCount).toBe(0)
+        })
+    })
 })
 
 describe('Agente da arena — rotas /api/agent com storage simulado', () => {
@@ -520,7 +1142,11 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
     let inactiveToken: string
     let agentCourtId: string
     let cameraId: string
+    let config: string
+    let otherConfig: string
     const agent = (value = token) => ({ authorization: `Bearer ${value}` })
+    const configUrl = async (id: string) =>
+        `/api/agent/arenas/${(await db.query('SELECT codigo_arena FROM arena WHERE id_arena=$1', [id])).rows[0].codigo_arena}/config`
 
     beforeAll(async () => {
         Object.assign(process.env, s3Env)
@@ -532,6 +1158,7 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
             [arenaId, hashAgentToken(token), otherArenaId, hashAgentToken(otherToken), hashAgentToken(inactiveToken)])
         agentCourtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Agente') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
         cameraId = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'1') RETURNING id_camera`, [agentCourtId])).rows[0].id_camera
+        ;[config, otherConfig] = [await configUrl(arenaId), await configUrl(otherArenaId)]
     })
 
     afterAll(() => {
@@ -540,22 +1167,57 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
     })
 
     it('rejeita token ausente, inválido ou inativo com 401 no formato de erro padrão', async () => {
-        const url = `/api/agent/arenas/${arenaId}/config`
         for (const headers of [{}, agent('token-invalido'), agent(inactiveToken)]) {
-            const response = await app.inject({ url, headers })
+            const response = await app.inject({ url: config, headers })
             expect(response.statusCode).toBe(401)
             expect(response.json().error.code).toBe('UNAUTHENTICATED')
         }
     })
 
     it('config lista quadras disponíveis com a câmera ativa e bloqueia outra arena', async () => {
-        const response = await app.inject({ url: `/api/agent/arenas/${arenaId}/config`, headers: agent() })
+        const response = await app.inject({ url: config, headers: agent() })
         expect(response.statusCode, response.body).toBe(200)
         const body = response.json()
-        expect(body.arena).toEqual({ id_arena: arenaId, nome: 'Arena B302' })
+        expect(body.arena).toEqual({ id_arena: arenaId, codigo_arena: expect.stringMatching(/^ARENA-[2-9A-HJ-NP-Z]{4}$/), nome: 'Arena B302' })
         expect(body.quadras.find((q: { id_quadra: string }) => q.id_quadra === agentCourtId).camera).toEqual({ id_camera: cameraId, identificador: '1' })
         expect((await db.query('SELECT ultimo_contato_em FROM agente WHERE id_arena=$1 AND ativo', [arenaId])).rows[0].ultimo_contato_em).not.toBeNull()
-        expect((await app.inject({ url: `/api/agent/arenas/${arenaId}/config`, headers: agent(otherToken) })).statusCode).toBe(403)
+        expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)
+    })
+
+    it('config devolve os patrocinadores de cada quadra para a marca d\'água', async () => {
+        const plainCourtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Sem Patrocinio') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
+        const sponsors = (await db.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,valor)
+      SELECT id_gestor, v.nome, v.foto_url, v.duracao, 100 FROM arena,
+             (VALUES ('Zeta Agente','https://cdn.exemplo/zeta.png',10),('Alfa Agente',NULL,30)) v(nome,foto_url,duracao)
+       WHERE id_arena=$1 RETURNING id_patrocinador, nome`, [arenaId])).rows
+        await db.query(`INSERT INTO quadra_patrocinador(id_quadra,id_patrocinador) SELECT $1, unnest($2::uuid[])`,
+            [agentCourtId, sponsors.map(s => s.id_patrocinador)])
+        const idOf = (nome: string) => sponsors.find(s => s.nome === nome).id_patrocinador
+
+        const response = await app.inject({ url: config, headers: agent() })
+        expect(response.statusCode, response.body).toBe(200)
+        const courts = response.json().quadras as { id_quadra: string; patrocinadores: unknown[] }[]
+        // Ordem estável por nome; patrocinador sem logo vem com foto_url null.
+        expect(courts.find(q => q.id_quadra === agentCourtId)!.patrocinadores).toEqual([
+            { id_patrocinador: idOf('Alfa Agente'), nome: 'Alfa Agente', foto_url: null, duracao: 30 },
+            { id_patrocinador: idOf('Zeta Agente'), nome: 'Zeta Agente', foto_url: 'https://cdn.exemplo/zeta.png', duracao: 10 },
+        ])
+        expect(courts.find(q => q.id_quadra === plainCourtId)!.patrocinadores).toEqual([])
+
+        await db.query('DELETE FROM patrocinador WHERE id_patrocinador = ANY($1::uuid[])', [sponsors.map(s => s.id_patrocinador)])
+        await db.query('DELETE FROM quadra WHERE id_quadra = $1', [plainCourtId])
+    })
+
+    it('config identifica a arena só pelo código e não revela códigos de outras arenas', async () => {
+        // Código de outra arena ou inexistente: 403, sem revelar se o código existe.
+        expect((await app.inject({ url: otherConfig, headers: agent() })).statusCode).toBe(403)
+        expect((await app.inject({ url: '/api/agent/arenas/ARENA-ZZZZ/config', headers: agent() })).statusCode).toBe(403)
+        // O UUID deixa de identificar a arena; minúsculas e caracteres ambíguos (0, O, 1, I) não fazem parte do formato.
+        for (const invalid of [arenaId, 'arena-7k3p', 'ARENA-0O1I', 'ARENA-7K3']) {
+            const response = await app.inject({ url: `/api/agent/arenas/${invalid}/config`, headers: agent() })
+            expect(response.statusCode, invalid).toBe(400)
+            expect(response.json().error.code).toBe('VALIDATION_ERROR')
+        }
     })
 
     it('fluxo criar → upload-urls → complete publica o replay e isola outras arenas', async () => {
@@ -572,10 +1234,10 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect(replay.status).toBe('pendente')
         expect(new Date(replay.criado_em).toISOString()).toBe(pressedAt)
 
-        // Reenvio do mesmo clique devolve o mesmo replay; outro clique dentro de 30 s é recusado com 422.
+        // Reenvio do mesmo clique devolve o mesmo replay; outro clique dentro do intervalo mínimo (10 s) é recusado com 422.
         const retry = await app.inject({ method: 'POST', url: '/api/agent/replays', headers: agent(), payload: { id_quadra: agentCourtId, pressed_at: pressedAt } })
         expect([retry.statusCode, retry.json().id_replay]).toEqual([200, replay.id_replay])
-        const tooSoon = await app.inject({ method: 'POST', url: '/api/agent/replays', headers: agent(), payload: { id_quadra: agentCourtId, pressed_at: new Date(Date.parse(pressedAt) + 10_000).toISOString() } })
+        const tooSoon = await app.inject({ method: 'POST', url: '/api/agent/replays', headers: agent(), payload: { id_quadra: agentCourtId, pressed_at: new Date(Date.parse(pressedAt) + 5_000).toISOString() } })
         expect(tooSoon.statusCode).toBe(422)
         expect(tooSoon.json().error).toEqual({ code: 'MIN_INTERVAL', message: expect.any(String) })
         expect((await app.inject({ method: 'POST', url: '/api/agent/replays', headers: agent(otherToken), payload: { id_quadra: agentCourtId, pressed_at: pressedAt } })).statusCode).toBe(403)
@@ -646,13 +1308,13 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect(issued.statusCode, issued.body).toBe(201)
         expect(issued.headers['cache-control']).toBe('no-store')
         const body = issued.json()
-        expect(body).toEqual({ agentId: expect.any(String), arenaId, token: expect.any(String), revokedAgents: 1 })
+        const { codigo_arena } = (await db.query('SELECT codigo_arena FROM arena WHERE id_arena=$1', [arenaId])).rows[0]
+        expect(body).toEqual({ agentId: expect.any(String), arenaId, arenaCode: codigo_arena, token: expect.any(String), revokedAgents: 1 })
         const { hashAgentToken } = await import('../lib/agent-token.js')
         expect((await db.query('SELECT id_agente, ativo FROM agente WHERE token_hash=$1', [hashAgentToken(body.token)])).rows)
             .toEqual([{ id_agente: body.agentId, ativo: true }])
 
         // O token anterior deixa de valer, o novo já autentica e o agente da outra arena segue ativo.
-        const config = `/api/agent/arenas/${arenaId}/config`
         expect((await app.inject({ url: config, headers: agent() })).statusCode).toBe(401)
         expect((await app.inject({ url: config, headers: agent(body.token) })).statusCode).toBe(200)
         expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)

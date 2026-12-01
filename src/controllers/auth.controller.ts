@@ -5,6 +5,8 @@ import { auth, authPool, authLockPool } from '../lib/auth.js'
 import { HttpError, parse, phone, strongPassword } from '../http/errors.js'
 import { registrarFalha, limparTentativas } from '../services/account-lockout.js'
 import { requireAuth } from '../middlewares/require-auth.js'
+import { notify } from '../services/notifications.js'
+import { passwordChangedEmail, welcomeEmail } from '../services/email-templates.js'
 import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import {
     data, errorSchema, authUserSchema, currentUserSchema, registerBodySchema, loginBodySchema,
@@ -106,6 +108,13 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
         return reply.code(status).send({ error: { code: payload?.code ?? 'AUTH_ERROR', message: status === 401 ? 'E-mail ou senha inválidos' : status === 409 ? 'E-mail ou telefone já vinculado a uma conta' : status === 429 ? 'Limite de solicitações atingido. Tente novamente mais tarde' : status >= 500 ? 'Não foi possível concluir a autenticação' : payload?.message ?? 'Não foi possível autenticar' } })
     }
 
+    // Avisos depois da operação concluída no Better Auth; falha no envio não altera a resposta.
+    const userEmail: string | undefined = payload?.user?.email
+    if (userEmail && isSignup) await notify(request.log, userEmail, welcomeEmail(), { flow: 'sign-up' })
+    if (userEmail && request.method === 'POST' && pathname === '/api/auth/change-password') {
+        await notify(request.log, userEmail, passwordChangedEmail(), { flow: 'change-password' })
+    }
+
     if (isLogin && path) {
         const role = await authPool.query(`SELECT CASE WHEN ad.id_usuario IS NOT NULL THEN 'ADMIN' WHEN ga.id_usuario IS NOT NULL THEN 'MANAGER' ELSE 'USER' END AS role
       FROM usuario_auth ua LEFT JOIN administrador ad ON ad.id_usuario=ua.id_usuario LEFT JOIN gestor_arena ga ON ga.id_usuario=ua.id_usuario WHERE ua.id_auth=$1`, [payload.user.id])
@@ -181,9 +190,20 @@ export async function authController(app: FastifyInstance) {
     })
 
     r.post('/auth/sign-out', {
-        ...docOnly,
-        schema: { tags: ['auth'], summary: 'Logout', security: cookie, response: { 200: z.object({ success: z.boolean() }) } },
-    }, (request, reply) => handleAuth(request, reply))
+    ...docOnly,
+    schema: {
+        tags: ['auth'],
+        summary: 'Logout',
+        security: cookie,
+        response: {
+            200: z.object({
+                success: z.boolean(),
+                url: z.string().optional(),
+                redirect: z.boolean().optional(),
+            }),
+        },
+    },
+}, (request, reply) => handleAuth(request, reply))
 
     r.get('/auth/get-session', {
         ...docOnly,

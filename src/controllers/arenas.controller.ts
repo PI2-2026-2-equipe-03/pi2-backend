@@ -2,13 +2,16 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { docOnly } from "../schemas/doc-only.js";
-import { arenaSchema, arenasQuerySchema, data, errorSchema } from "../schemas/api.js";
+import { arenaSchema, arenasQuerySchema, data, paginatedData, errorSchema } from "../schemas/api.js";
 import { HttpError, parse, uuid } from "../http/errors.js";
 import { requireAuth } from "../middlewares/require-auth.js";
 import { requireRole } from "../middlewares/require-role.js";
 import { arenaCreateBodySchema, arenaUpdateBodySchema, messageSchema } from "../schemas/api.js";
 
-const COLS = `id_arena AS id, id_gestor AS "clienteId", nome, cidade, endereco, foto_url AS "fotoUrl"`;
+const COLS = `id_arena AS id, codigo_arena AS codigo, id_gestor AS "clienteId", nome, cidade, endereco, foto_url AS "fotoUrl"`;
+// O código é gerado pelo DEFAULT do banco; em colisão (improvável), o INSERT é repetido com outro código.
+const CODE_CONSTRAINT = "uq_arena_codigo";
+const CODE_MAX_ATTEMPTS = 5;
 const security: { [key: string]: string[] }[] = [{ bearerAuth: [] }, { cookieAuth: [] }];
 const paramsSchema = z.object({ id: uuid });
 const fotoUrl = z.string().trim().max(500).nullable().optional();
@@ -47,58 +50,74 @@ export async function arenasController(app: FastifyInstance) {
             summary: "Listar arenas",
             querystring: arenasQuerySchema,
             response: {
-                200: data(z.array(arenaSchema)),
+                200: paginatedData(z.array(arenaSchema)),
                 400: errorSchema,
                 500: errorSchema,
             },
         },
     },
-        async (request, reply) => {
-            const { cidade, q } = parse(
-                z.object({
-                    cidade: z.string().trim().max(100).optional(),
-                    q: z.string().trim().max(150).optional(),
-                }).strict(),
-                request.query
-            );
+async (request, reply) => {
+                const { cidade, q, page, limit } = parse(arenasQuerySchema, request.query)
 
             const cidadeFiltro = cidade?.trim() || null;
             const nomeFiltro = q?.trim() || null;
+            const offset = (page - 1) * limit;
 
             try {
                 const result = await app.pg.query(
                     `
-          SELECT
-            id_arena AS id,
-            id_gestor AS "clienteId",
-            nome,
-            cidade,
-            endereco,
-            foto_url AS "fotoUrl"
-          FROM arena
-          WHERE
-            ($1::text IS NULL OR cidade ILIKE '%' || $1 || '%')
-            AND
-            ($2::text IS NULL OR nome ILIKE '%' || $2 || '%')
-          ORDER BY nome ASC, id_arena ASC
-          `,
-                    [cidadeFiltro, nomeFiltro]
+                    SELECT ${COLS}, COUNT(*) OVER() AS total
+                    FROM arena
+                    WHERE
+                        ($1::text IS NULL OR cidade ILIKE '%' || $1 || '%')
+                        AND
+                        ($2::text IS NULL OR nome ILIKE '%' || $2 || '%')
+                    ORDER BY nome ASC, id_arena ASC
+                    LIMIT $3 OFFSET $4
+                    `,
+                    [cidadeFiltro, nomeFiltro, limit, offset]
                 );
 
-                return reply.code(200).send({ data: result.rows });
+                let total = Number(result.rows[0]?.total ?? 0);
+
+                if (result.rows.length === 0) {
+                    const countResult = await app.pg.query(
+                        `
+                        SELECT COUNT(*) AS total
+                        FROM arena
+                        WHERE
+                            ($1::text IS NULL OR cidade ILIKE '%' || $1 || '%')
+                            AND
+                            ($2::text IS NULL OR nome ILIKE '%' || $2 || '%')
+                        `,
+                        [cidadeFiltro, nomeFiltro]
+                    );
+
+                    total = Number(countResult.rows[0]?.total ?? 0);
+                }
+
+                const rows = result.rows.map(({ total: _total, ...arena }) => arena);
+
+                return reply.code(200).send({
+                    data: rows,
+                    pagination: {
+                        total,
+                        totalPages: Math.ceil(total / limit),
+                        currentPage: page,
+                        limit,
+                    },
+                });
             } catch (error) {
                 request.log.error(error, "Erro ao listar arenas");
                 return reply.code(500).send({
                     error: { message: "Erro interno ao consultar arenas" },
                 });
             }
-        }
-    );
-
+        });
     r.get("/arenas/:id", {
         ...docOnly,
         schema: {
-            tags: ["arenas"], summary: "Consultar arena", params: z.object({ id: z.guid() }),
+            tags: ["arenas"], summary: "Consultar arena", pparams: paramsSchema,
             response: { 200: data(arenaSchema), 400: errorSchema, 404: errorSchema }
         },
     }, async request => {
@@ -123,18 +142,28 @@ export async function arenasController(app: FastifyInstance) {
         if (!gestorId) throw new HttpError(400, "clienteId: obrigatório para administradores");
         const gestor = await app.pg.query(`SELECT 1 FROM gestor_arena WHERE id_usuario = $1`, [gestorId]);
         if (!gestor.rowCount) throw new HttpError(404, "Gestor não encontrado");
-        const result = await app.pg.query(
-            `INSERT INTO arena (id_gestor, nome, cidade, endereco, foto_url)
+        for (let attempt = 1; ; attempt++) {
+            try {
+                const result = await app.pg.query(
+                    `INSERT INTO arena (id_gestor, nome, cidade, endereco, foto_url)
      VALUES ($1, $2, $3, $4, $5) RETURNING ${COLS}`,
-            [gestorId, body.nome, body.cidade, body.endereco, body.fotoUrl ?? null]
-        );
-        return reply.code(201).send({ data: result.rows[0] });
+                    [gestorId, body.nome, body.cidade, body.endereco, body.fotoUrl ?? null]
+                );
+                return reply.code(201).send({ data: result.rows[0] });
+            } catch (error) {
+                const { code, constraint } = error as { code?: string; constraint?: string };
+                const codeCollision = code === "23505" && constraint === CODE_CONSTRAINT;
+                if (!codeCollision) throw error;
+                if (attempt === CODE_MAX_ATTEMPTS)
+                    throw new HttpError(409, "Não foi possível gerar um código único para a arena. Tente novamente", "CONFLICT");
+            }
+        }
     });
 
     r.patch("/arenas/:id", {
         ...docOnly, preHandler: [requireAuth, requireRole("CLI", "ADM")],
         schema: {
-            tags: ["arenas"], summary: "Editar arena", security, params: z.object({ id: z.guid() }),
+            tags: ["arenas"], summary: "Editar arena", security, params: paramsSchema,
             body: arenaUpdateBodySchema, response: { 200: data(arenaSchema), ...erros }
         },
     }, async request => {
@@ -165,7 +194,7 @@ export async function arenasController(app: FastifyInstance) {
     r.delete("/arenas/:id", {
         ...docOnly, preHandler: [requireAuth, requireRole("CLI", "ADM")],
         schema: {
-            tags: ["arenas"], summary: "Excluir arena", security, params: z.object({ id: z.guid() }),
+            tags: ["arenas"], summary: "Excluir arena", security, params: paramsSchema,
             response: { 200: messageSchema, ...erros }
         },
     }, async request => {

@@ -22,6 +22,7 @@ Os endpoints nativos `/api/auth/sign-up/email`, `/api/auth/sign-in/email`, `/api
 ## Rotas complementares
 
 - `GET /arenas?cidade=Fortaleza&q=Nome`: filtros textuais limitados a 100/150 caracteres.
+- `POST /arenas`: o banco gera o código único `ARENA-XXXX` (32 caracteres, sem `0`, `O`, `1` e `I`); em colisão, o cadastro tenta de novo até 5 vezes e, se não conseguir, retorna 409. O código é retornado em todas as rotas de arena e não é editável.
 - `GET /quadras?arenaId=UUID&disponivel=true`: UUID e booleano textual validados.
 - `GET /replays?city=Fortaleza&courtId=UUID&date=2026-10-20&time=14:15`: exige sessão; retorna somente vídeos disponíveis, com URL e ainda válidos. Datas de calendário e horários são validados antes do SQL.
 - `POST /auth/forgot-password`: `{ "email": "usuario@example.com" }`.
@@ -37,8 +38,8 @@ Os endpoints nativos `/api/auth/sign-up/email`, `/api/auth/sign-in/email`, `/api
 | RN-04 | Exclusão apenas por gestor proprietário ou administrador. Mudança, fila e auditoria (identidade, replay, horário e motivo) na mesma transação. Usuário comum recebe 403. | Remoção do arquivo externo é assíncrona e confirmada pelo adaptador de storage. |
 | RN-05 | Patrocinadores e vínculos são persistidos; apenas quadras do próprio gestor. O replay guarda snapshot dos patrocinadores vinculados no acionamento. | A tabela atual não possui flag de patrocinador ativo: vínculo significa participação. Inserção de marca d'água/vinheta, escolha principal/rodízio e marca padrão dependem do processador de mídia. Snapshot não afirma que a marca já foi aplicada. |
 | RN-06 | Sessão com 1800 segundos, verificação de última atividade antes de renovação e renovação de cookie nas rotas protegidas. Migração ajusta sessões antigas. Testes verificam renovação, expiração e inatividade mesmo com validade absoluta futura. | O backend aplica a política de 30 min independentemente do campo `rememberMe`; ele não estende esse prazo para dias. A contagem é renovada ao acessar rotas protegidas ou consultar a sessão nativa. |
-| RN-07 | `password-recovery.controller.ts`: token com identificador aleatório e código de seis dígitos, armazenado como HMAC; 10 min, uso único, três tentativas e no máximo três envios por e-mail/hora. Novo envio invalida o anterior. Limite adicional de 20 solicitações/IP/hora. | Entrega real exige `EMAIL_DELIVERY_URL`. A suíte testa o protocolo de envio com receptor HTTP local, sem enviar mensagens a pessoas. Sem configuração, a API retorna 503, sem prometer envio. |
-| RN-08 | Listagem/download exigem cadastro vinculado e sessão válida; atletas autenticados podem consultar. Capturas da mesma quadra respeitam intervalo de 30 segundos, inclusive sob concorrência. | O documento mistura autenticação e intervalo entre acionamentos; ambos foram considerados. Criação continua restrita ao gestor, preservando a autorização do backend existente. |
+| RN-07 | `password-recovery.controller.ts`: token com identificador aleatório e código de seis dígitos, armazenado como HMAC; 10 min, uso único, três tentativas e no máximo três envios por e-mail/hora. Novo envio invalida o anterior. Limite adicional de 20 solicitações/IP/hora. | Entrega pelo serviço de e-mail (`SMTP_*`, ver `src/services/email.ts`), com link para `/reset-password?token=...`. A suíte captura o envio com `vi.spyOn`, sem enviar mensagens a pessoas. Falha no envio desfaz a transação. Sem configuração, a API retorna 503, sem prometer envio. |
+| RN-08 | Listagem/download exigem cadastro vinculado e sessão válida; atletas autenticados podem consultar. Capturas da mesma quadra respeitam intervalo de 10 segundos, inclusive sob concorrência. | O documento mistura autenticação e intervalo entre acionamentos; ambos foram considerados. Criação continua restrita ao gestor, preservando a autorização do backend existente. |
 | RN-09 | E-mail normalizado em minúsculas; telefone normalizado; índices únicos e lock de cadastro para conflitos concorrentes. Duplicidade retorna 409 e não deixa identidades órfãs nos cenários testados. | O telefone é obrigatório em novos cadastros; números legados nulos continuam permitidos. Alteração de telefone pela rota nativa não é exposta neste incremento. Se houver duplicatas legadas após normalização, a migração falha para correção explícita, sem apagar dados. |
 | RN-10 | Cadastro, troca nativa e recuperação exigem 8–128 caracteres, maiúscula, minúscula, número e especial. Troca/recuperação rejeitam senha anterior. Recuperação usa o hash compatível com Better Auth e revoga sessões. | Recuperação nativa do Better Auth fica desabilitada em favor do fluxo com limites da RN-07. |
 
@@ -50,7 +51,7 @@ RN-01, RN-02, RN-04 e RN-05 têm dependências de mídia externas. Esta entrega 
 - 401: credenciais inválidas, ausência de sessão, sessão expirada, token de recuperação inválido/expirado/usado.
 - 403: usuário autenticado sem o perfil ou propriedade necessários.
 - 404: quadra/replay inexistente, replay excluído ou expirado.
-- 409: e-mail/telefone/patrocinador duplicado ou acionamentos em intervalo inferior a 30 segundos.
+- 409: e-mail/telefone/patrocinador duplicado ou acionamentos da mesma quadra em intervalo inferior a 10 segundos.
 - 422: senha sem complexidade, confirmação divergente, senha anterior repetida, quadra indisponível ou vídeo ainda em processamento.
 - 429: bloqueio de login ou limites de recuperação/serviço de autenticação.
 - 503: serviço de e-mail não configurado ou indisponível.
@@ -76,24 +77,16 @@ Com as variáveis de `.env.example` preenchidas para o banco correto:
 
 ```bash
 npm ci
-node --env-file=.env --import tsx src/server.ts
+npm run dev
 ```
 
-As variáveis também podem ser injetadas pelo ambiente (`npm start`). `.env` não é carregado implicitamente pelo script antigo. Ajuste `PORT`, não apenas `BACKEND_PORT`, para execução fora do compose.
+`npm run dev` carrega o `.env`; `npm start` usa só as variáveis do ambiente. A referência completa é o [`.env.example`](../.env.example).
 
 Para executar a rotina de retenção por cron, independentemente do processo web, injete as variáveis e rode diariamente `npm run db:expire`. A rotina é idempotente; múltiplos workers usam `SKIP LOCKED`. Se o storage falhar, o job não recebe confirmação e será tentado novamente. A API nunca transforma registro pendente em disponível artificialmente.
 
 ## Adaptadores externos
 
-`EMAIL_DELIVERY_URL` deve ser um endpoint HTTPS controlado pela equipe que envie o e-mail. `EMAIL_DELIVERY_TOKEN` é uma credencial opcional, enviada como Bearer; configure-a por variável segura. O backend envia:
-
-```json
-{ "to": "destinatario@example.com", "template": "password-recovery", "token": "UUID.codigo", "expiresIn": 600, "idempotencyKey": "UUID" }
-```
-
-O serviço deve tratar a chave de idempotência e retornar 2xx ao aceitar a entrega. Tokens nunca são devolvidos pela API de recuperação, impressos nos logs ou incluídos em arquivos versionados.
-
-O adaptador de e-mail preserva TLS, recusa redirecionamentos e tem timeout de 5 segundos. HTTP sem TLS é permitido exclusivamente para loopback fora de produção. URLs e credenciais reais não acompanham este repositório.
+Os e-mails transacionais são enviados por SMTP pelo serviço `src/services/email.ts` (configuração `SMTP_*` e `EMAIL_FROM`, ver `.env.example`), com os templates de `src/services/email-templates.ts`. A conexão exige TLS (465) ou STARTTLS (587); SMTP sem TLS só é aceito para hosts locais (Mailpit) fora de produção. Tokens nunca são devolvidos pela API de recuperação, impressos nos logs ou incluídos em arquivos versionados. Credenciais reais não acompanham este repositório.
 
 A exclusão de mídia apaga o vídeo (`.mp4`) e a miniatura (`.jpg`) direto no bucket R2 (`S3_*`), a partir da chave guardada em `media_deletion_job.arquivo_url`. `DeleteObject` é idempotente (objeto ausente também é sucesso). Registros antigos com URL absoluta externa são concluídos sem chamada ao bucket. Falhas mantêm o job pendente, com nova tentativa em backoff exponencial.
 

@@ -11,8 +11,8 @@ if (!arenaId || !uuid.safeParse(arenaId).success) {
   process.exit(1)
 }
 
-const connectionString = process.env.REPLAY_DATABASE_URL ?? process.env.DATABASE_URL
-if (!connectionString) throw new Error('Defina DATABASE_URL ou REPLAY_DATABASE_URL')
+const connectionString = process.env.DATABASE_URL
+if (!connectionString) throw new Error('Defina DATABASE_URL')
 const pool = new Pool({ connectionString })
 
 try {
@@ -21,8 +21,8 @@ try {
     console.error(`Arena ${arenaId} não encontrada`)
     process.exitCode = 1
   } else {
-    const { agentId, arenaName, token, revokedAgents } = result.issued
-    console.log(`Agente ${agentId} criado para a arena "${arenaName}".`)
+    const { agentId, arenaCode, arenaName, token, revokedAgents } = result.issued
+    console.log(`Agente ${agentId} criado para a arena "${arenaName}" (${arenaCode}).`)
     if (revokedAgents) console.log(`${revokedAgents} agente(s) anterior(es) desativado(s).`)
     console.log('Token (exibido só agora; copie para agent_token no config.json do agente):')
     console.log(token)

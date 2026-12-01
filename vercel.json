@@ -1,8 +1,0 @@
-{
-  "crons": [
-    {
-      "path": "/api/cron/expire-replays",
-      "schedule": "0 3 * * *"
-    }
-  ]
-}
