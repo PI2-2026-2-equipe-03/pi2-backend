@@ -17,11 +17,16 @@ function settings(): Settings | null {
   return { host: SMTP_HOST, port, user: SMTP_USER, pass: SMTP_PASS, from: EMAIL_FROM }
 }
 
+// Caixa de testes local (Mailpit) não usa TLS. Só é aceita fora de produção, como no deliveryUrl().
+const LOCAL_SMTP_HOSTS = ['localhost', '127.0.0.1', '::1', 'mailpit']
+const isLocalSmtp = (host: string) => process.env.NODE_ENV !== 'production' && LOCAL_SMTP_HOSTS.includes(host)
+
 function createSmtpTransport(s: Settings) {
+  const local = isLocalSmtp(s.host)
   return createTransport({
     host: s.host, port: s.port,
-    // 465: TLS desde a conexão; 587: STARTTLS obrigatório. Nunca envia em texto puro.
-    secure: s.port === 465, requireTLS: s.port !== 465,
+    // 465: TLS desde a conexão; 587: STARTTLS obrigatório. Fora do SMTP local, nunca envia em texto puro.
+    secure: !local && s.port === 465, requireTLS: !local && s.port !== 465, ignoreTLS: local,
     auth: { user: s.user, pass: s.pass },
     // Limites curtos: o envio acontece dentro da requisição HTTP.
     connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 15_000,

@@ -11,12 +11,36 @@ services:
       # dados sintéticos: aplicados após as migrações, apenas em volume novo.
       - ./src/db/seed:/seed:ro
 
+  # caixa de e-mail de testes: captura todo e-mail do dev e exibe em http://localhost:8025 (HTML, texto, HTML Check).
+  mailpit:
+    image: axllent/mailpit:v1.34
+    container_name: tagravado-mailpit-dev
+    restart: unless-stopped
+    environment:
+      # aceita qualquer usuário/senha sem TLS: só existe em dev e escuta apenas no host local.
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+    ports:
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+    networks:
+      - pi2-net
+
   backend:
     build:
       target: dev
     container_name: tagravado-backend-dev
+    depends_on:
+      mailpit:
+        condition: service_started
     environment:
       NODE_ENV: development
+      # em dev, todo e-mail vai para o Mailpit, nunca para caixas reais (sobrepõe as SMTP_* do .env).
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_USER: dev
+      SMTP_PASS: dev
+      EMAIL_FROM: "Repeteco <nao-responda@repeteco.local>"
     # o .env entra pelo bind mount, mas não é carregado: o CMD do stage dev roda tsx sem --env-file.
     volumes:
       # Bind mount + volume anônimo em node_modules: hot reload via `tsx watch` sem sobrescrever deps do container.

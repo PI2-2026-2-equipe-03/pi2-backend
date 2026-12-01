@@ -16,7 +16,8 @@
     "test:watch": "vitest",
     "db:expire": "tsx src/scripts/expire-replays.ts",
     "db:seed": "tsx src/scripts/seed.ts",
-    "agent:token": "tsx src/scripts/create-agent-token.ts"
+    "agent:token": "tsx src/scripts/create-agent-token.ts",
+    "email:preview": "tsx --env-file-if-exists=.env src/scripts/preview-emails.ts"
   },
   "keywords": [],
   "author": "",
