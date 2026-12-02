@@ -94,6 +94,6 @@ npm run agent:token -- <id_arena>
 # com Docker: docker compose exec backend npm run agent:token -- <id_arena>
 ```
 
-Para revogar sem gerar outro, marque `agente.ativo = false`. Em banco existente, aplique `src/db/init/013_agente.sql` uma única vez.
+Para revogar sem gerar outro, use `DELETE /api/arenas/{id}/agent-token`; `GET /api/arenas/agent-tokens` mostra quais arenas têm token ativo. Em banco existente, aplique `src/db/init/013_agente.sql` uma única vez.
 
 Cada arena tem também um código legível (`codigo_arena`, no formato `ARENA-XXXX`), gerado pelo banco no cadastro e exibido junto com o token. Ele **apenas identifica** a arena na integração com o agente: quem autentica é o token. O alfabeto tem 32 caracteres (`A-Z` e `2-9`, sem os ambíguos `0`, `O`, `1` e `I`), o que dá 32⁴ = 1.048.576 combinações. O `id_arena` (UUID) continua sendo a chave das junções. Em banco existente, aplique `src/db/init/014_codigo_arena.sql` uma única vez; a migração gera os códigos das arenas já cadastradas.

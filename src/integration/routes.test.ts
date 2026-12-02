@@ -1319,4 +1319,42 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect((await app.inject({ url: config, headers: agent(body.token) })).statusCode).toBe(200)
         expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)
     })
+
+    it('B6-32 — ADM lista o status do token por arena e revoga o token sem gerar outro', async () => {
+        const url = `/api/arenas/${arenaId}/agent-token`
+        const list = '/api/arenas/agent-tokens?limit=100'
+        expect((await app.inject({ method: 'DELETE', url })).statusCode).toBe(401)
+        expect((await app.inject({ url: list })).statusCode).toBe(401)
+        const operator = await account('revogador', '85977774444')
+        expect((await app.inject({ method: 'DELETE', url, headers: bearer(operator.token) })).statusCode).toBe(403)
+        expect((await app.inject({ url: list, headers: bearer(operator.token) })).statusCode).toBe(403)
+        await db.query(`INSERT INTO administrador(id_usuario) SELECT id_usuario FROM usuario_auth WHERE id_auth=$1`, [operator.id])
+        const headers = bearer(operator.token)
+        expect((await app.inject({ method: 'DELETE', url: '/api/arenas/nao-e-uuid/agent-token', headers })).statusCode).toBe(400)
+        expect((await app.inject({ method: 'DELETE', url: `/api/arenas/${randomUUID()}/agent-token`, headers })).statusCode).toBe(404)
+
+        const otherArenaId = (await db.query(`SELECT id_arena FROM agente WHERE ativo AND id_arena<>$1`, [arenaId])).rows[0].id_arena
+        const statusOf = async (id: string) => {
+            const response = await app.inject({ url: list, headers })
+            expect(response.statusCode, response.body).toBe(200)
+            return response.json().data.find((arena: { id: string }) => arena.id === id)
+        }
+        // Antes da revogação, as duas arenas têm agente ativo (o da outra arena já fez contato).
+        expect((await statusOf(arenaId)).agent).toEqual({ id: expect.any(String), createdAt: expect.any(String), lastContactAt: expect.any(String) })
+        expect((await statusOf(otherArenaId)).agent).toEqual({ id: expect.any(String), createdAt: expect.any(String), lastContactAt: expect.any(String) })
+
+        const revoked = await app.inject({ method: 'DELETE', url, headers })
+        expect(revoked.statusCode, revoked.body).toBe(200)
+        const { codigo_arena } = (await db.query('SELECT codigo_arena FROM arena WHERE id_arena=$1', [arenaId])).rows[0]
+        expect(revoked.json()).toEqual({ arenaId, arenaCode: codigo_arena, revokedAgents: 1 })
+        // Desativa sem apagar: o histórico do agente continua no banco.
+        expect((await db.query('SELECT count(*)::int AS total, count(*) FILTER (WHERE ativo)::int AS ativos FROM agente WHERE id_arena=$1', [arenaId])).rows[0])
+            .toEqual({ total: expect.any(Number), ativos: 0 })
+
+        // Idempotente, sem afetar a outra arena.
+        expect((await app.inject({ method: 'DELETE', url, headers })).json().revokedAgents).toBe(0)
+        expect((await statusOf(arenaId)).agent).toBeNull()
+        expect((await statusOf(otherArenaId)).agent).not.toBeNull()
+        expect((await app.inject({ url: otherConfig, headers: agent(otherToken) })).statusCode).toBe(200)
+    })
 })
