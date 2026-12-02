@@ -257,15 +257,6 @@ describe('RN-04: Permissão e Auditoria de Exclusão Manual de Replay (RF-10)', 
   //   );
   //   expectStatus(del, [200, 204]);
 
-<<<<<<< HEAD
-    // const depois = await apiRequest(`${ROTAS.replays}/${replayId}`, { method: 'GET' }, cookies.gestor);
-    // if (depois.status === 200) {
-    //   const data = depois.body.data || depois.body;
-    //   expect(['excluido', 'EXCLUDED', 'UNAVAILABLE']).toContain(data.status);
-    // } else {
-    //   expectStatus(depois, [404, 410]);
-    // }
-=======
   //   const depois = await apiRequest(`${ROTAS.replays}/${replayId}`, { method: 'GET' }, cookies.gestor);
   //   if (depois.status === 200) {
   //     const data = depois.body.data || depois.body;
@@ -273,7 +264,6 @@ describe('RN-04: Permissão e Auditoria de Exclusão Manual de Replay (RF-10)', 
   //   } else {
   //     expectStatus(depois, [404, 410]);
   //   }
->>>>>>> 1132c5f4d50dcbec908bd0f748424a20d139996e
   // });
 });
 
