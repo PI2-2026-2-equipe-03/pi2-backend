@@ -18,6 +18,8 @@ A tabela abaixo relaciona os endpoints definidos no contrato da API com os requi
 | POST | `/auth/forgot-password` | RF-11 | Solicitação de recuperação de senha |
 | POST | `/manager-requests` | RF-12 | Solicitação de cadastro como gestor de quadra |
 | POST | `/arenas/{id}/agent-token` | — | Geração do token do agente da arena (administrador) |
+| DELETE | `/arenas/{id}/agent-token` | — | Revogação do token do agente da arena (administrador) |
+| GET | `/arenas/agent-tokens` | — | Arenas com o status do token do agente (administrador) |
 
 Observação: o RF-08 define a exclusão automática dos vídeos após 7 dias. Como esse comportamento é executado internamente pelo sistema, ele não foi representado como um endpoint público específico neste contrato.
 
@@ -734,6 +736,41 @@ Sem corpo na entrada. Saída (`201`, com `Cache-Control: no-store`):
 ```
 
 O `token` aparece só nesta resposta e deve ir para `agent_token` no `config.json` do agente. O `arenaCode` é o código legível da arena (`ARENA-XXXX`), que identifica a arena no agente. Erros: `400` com `id` inválido, `401` sem sessão, `403` com perfil diferente de administrador e `404` com arena inexistente.
+
+### DELETE /arenas/{id}/agent-token
+
+Rota do app (sessão de **administrador**). Revoga o token da arena sem gerar outro: os agentes ativos dela são desativados (`ativo = false`), não apagados, para manter o histórico. Quem usava o token passa a receber `401`.
+
+Sem corpo na entrada. Saída (`200`):
+
+```json
+{
+  "arenaId": "UUID",
+  "arenaCode": "ARENA-7K3P",
+  "revokedAgents": 1
+}
+```
+
+É idempotente: arena sem token ativo responde `200` com `revokedAgents: 0`. Erros: `400` com `id` inválido, `401` sem sessão, `403` com perfil diferente de administrador e `404` com arena inexistente.
+
+### GET /arenas/agent-tokens
+
+Rota do app (sessão de **administrador**). Lista as arenas com o status do token do agente, para a interface decidir entre "gerar token" (`agent: null`) e "gerar novo" / "revogar". Aceita os mesmos filtros e a mesma paginação de `GET /arenas` (`cidade`, `q`, `page`, `limit`).
+
+```json
+{
+  "data": [
+    {
+      "id": "UUID", "codigo": "ARENA-7K3P", "nome": "Arena Exemplo", "cidade": "Fortaleza",
+      "agent": { "id": "UUID", "createdAt": "2026-12-01T12:00:00.000Z", "lastContactAt": "2026-12-01T12:05:00.000Z" }
+    },
+    { "id": "UUID", "codigo": "ARENA-9QW2", "nome": "Arena Sem Agente", "cidade": "Fortaleza", "agent": null }
+  ],
+  "pagination": { "total": 2, "totalPages": 1, "currentPage": 1, "limit": 10 }
+}
+```
+
+`agent.lastContactAt` é a última chamada autenticada do agente (`null` se ele nunca se conectou). O token em si nunca é devolvido; ele só aparece na geração. Erros: `400` com filtro inválido, `401` sem sessão e `403` com perfil diferente de administrador.
 
 ### GET /api/agent/arenas/{codigo}/config
 

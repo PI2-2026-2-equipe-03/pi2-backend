@@ -96,6 +96,25 @@ export const agentTokenResponseSchema = z.object({
     revokedAgents: z.number(),
 })
 
+export const revokeAgentTokenResponseSchema = z.object({
+    arenaId: id,
+    arenaCode: z.string(),
+    revokedAgents: z.number(),
+})
+
+// Status do token do agente por arena: agent null = arena sem token ativo.
+export const arenaAgentTokenSchema = z.object({
+    id,
+    codigo: z.string(),
+    nome: z.string(),
+    cidade: z.string(),
+    agent: z.object({
+        id,
+        createdAt: z.string(),
+        lastContactAt: z.string().nullable(),
+    }).nullable(),
+})
+
 export const arenaSchema = z.object({
     id,
     codigo: z.string(),
