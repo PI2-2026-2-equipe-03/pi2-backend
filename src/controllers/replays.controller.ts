@@ -9,7 +9,7 @@ import {
     data, paginatedData, errorSchema, messageSchema, replayCreateBodySchema, replayDeleteBodySchema, replayDetailSchema,
     replayDownloadSchema, replayFiltersSchema, replayListItemSchema, replaySchema,
 } from '../schemas/api.js'
-import { createReplay, REPLAY_FIELDS as fields, REPLAY_INTERVAL_SECONDS } from '../services/replay-creation.js'
+import { createReplay, REPLAY_FIELDS as fields, REPLAY_INTERVAL_SECONDS, REPLAY_RECORDED_AT } from '../services/replay-creation.js'
 import { toMediaUrl } from '../services/storage.js'
 
 const createSchema = z.object({ courtId: uuid }).strict()
@@ -81,6 +81,7 @@ export async function replaysController(app: FastifyInstance) {
 
         const result = await app.pg.query(`
             SELECT ${fields},
+                ${REPLAY_RECORDED_AT} AS "recordedAt",
                 q.nome AS "courtName",
                 a.nome AS "arenaName",
                 a.cidade AS city,
@@ -110,8 +111,9 @@ export async function replaysController(app: FastifyInstance) {
         }
 
         const rows = await Promise.all(
-            result.rows.map(async ({ total: _total, ...row }) => ({
+            result.rows.map(async ({ total: _total, recordedAt, ...row }) => ({
                 ...row,
+                recordedAt: new Date(recordedAt).toISOString(),
                 downloadUrl: await toMediaUrl(row.downloadUrl),
             }))
         )
@@ -150,7 +152,7 @@ export async function replaysController(app: FastifyInstance) {
                 q.id_quadra AS "courtId",
                 q.nome AS "courtName",
                 a.cidade AS city,
-                (r.data_geracao + r.hora_geracao) AT TIME ZONE 'America/Fortaleza' AS "recordedAt",
+                ${REPLAY_RECORDED_AT} AS "recordedAt",
                 r.duracao_segundos AS duration,
                 r.arquivo_url AS "videoUrl",
                 r.expira_em AS "expiresAt"

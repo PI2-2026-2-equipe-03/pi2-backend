@@ -42,6 +42,7 @@ export const replaySchema = z.object({
     sponsors: z.array(z.object({ id, name: z.string(), imageUrl: z.string().nullable() })),
 })
 export const replayListItemSchema = replaySchema.extend({
+    recordedAt: z.iso.datetime(),
     courtName: z.string(),
     arenaName: z.string(),
     city: z.string(),

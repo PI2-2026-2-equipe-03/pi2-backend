@@ -164,27 +164,20 @@ ON CONFLICT (id_camera) DO NOTHING;
 -- =========================================================
 
 INSERT INTO replay (
-    id_replay,
-    id_quadra,
-    arquivo_url,
-    data_geracao,
-    hora_geracao,
-    status,
-    criado_em,
-    expira_em
+    id_replay, id_quadra, arquivo_url, data_geracao, hora_geracao, status, criado_em, expira_em
 )
 VALUES
-    ('60000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000001', 'https://example.com/replays/replay01.mp4', CURRENT_DATE, '10:00:00', 'disponivel', now(), now() + INTERVAL '7 days'),
-    ('60000000-0000-0000-0000-000000000002', '40000000-0000-0000-0000-000000000002', 'https://example.com/replays/replay02.mp4', CURRENT_DATE, '11:00:00', 'disponivel', now(), now() + INTERVAL '7 days'),
-    ('60000000-0000-0000-0000-000000000003', '40000000-0000-0000-0000-000000000003', NULL, CURRENT_DATE, '12:00:00', 'pendente', now(), now() + INTERVAL '7 days'),
-    ('60000000-0000-0000-0000-000000000004', '40000000-0000-0000-0000-000000000004', NULL, CURRENT_DATE, '13:00:00', 'pendente', now(), now() + INTERVAL '7 days'),
-    ('60000000-0000-0000-0000-000000000005', '40000000-0000-0000-0000-000000000005', 'https://example.com/replays/replay05.mp4', CURRENT_DATE - 10, '14:00:00', 'excluido', now() - INTERVAL '10 days', now() - INTERVAL '3 days'),
-    ('60000000-0000-0000-0000-000000000006', '40000000-0000-0000-0000-000000000006', 'https://example.com/replays/replay06.mp4', CURRENT_DATE - 2, '15:00:00', 'disponivel', now() - INTERVAL '2 days', now() + INTERVAL '5 days'),
-    ('60000000-0000-0000-0000-000000000007', '40000000-0000-0000-0000-000000000007', NULL, CURRENT_DATE - 1, '16:00:00', 'pendente', now() - INTERVAL '1 day', now() + INTERVAL '6 days'),
-    ('60000000-0000-0000-0000-000000000008', '40000000-0000-0000-0000-000000000008', 'https://example.com/replays/replay08.mp4', CURRENT_DATE - 8, '17:00:00', 'excluido', now() - INTERVAL '8 days', now() - INTERVAL '1 day'),
-    ('60000000-0000-0000-0000-000000000009', '40000000-0000-0000-0000-000000000009', 'https://example.com/replays/replay09.mp4', CURRENT_DATE - 1, '18:00:00', 'disponivel', now() - INTERVAL '1 day', now() + INTERVAL '6 days'),
-    ('60000000-0000-0000-0000-000000000010', '40000000-0000-0000-0000-000000000010', NULL, CURRENT_DATE, '19:00:00', 'pendente', now(), now() + INTERVAL '7 days'),
-    ('61000000-0000-0000-0000-000000000005','41000000-0000-0000-0000-000000000001',NULL,CURRENT_DATE-10,'14:00','excluido')
+    ('60000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000001', 'https://example.com/replays/replay01.mp4', CURRENT_DATE, '10:00:00', 'disponivel', (CURRENT_DATE + TIME '10:00:00') AT TIME ZONE 'America/Fortaleza', now() + INTERVAL '7 days'),
+    ('60000000-0000-0000-0000-000000000002', '40000000-0000-0000-0000-000000000002', 'https://example.com/replays/replay02.mp4', CURRENT_DATE, '11:00:00', 'disponivel', (CURRENT_DATE + TIME '11:00:00') AT TIME ZONE 'America/Fortaleza', now() + INTERVAL '7 days'),
+    ('60000000-0000-0000-0000-000000000003', '40000000-0000-0000-0000-000000000003', NULL, CURRENT_DATE, '12:00:00', 'pendente', (CURRENT_DATE + TIME '12:00:00') AT TIME ZONE 'America/Fortaleza', now() + INTERVAL '7 days'),
+    ('60000000-0000-0000-0000-000000000004', '40000000-0000-0000-0000-000000000004', NULL, CURRENT_DATE, '13:00:00', 'pendente', (CURRENT_DATE + TIME '13:00:00') AT TIME ZONE 'America/Fortaleza', now() + INTERVAL '7 days'),
+    ('60000000-0000-0000-0000-000000000005', '40000000-0000-0000-0000-000000000005', 'https://example.com/replays/replay05.mp4', CURRENT_DATE - 10, '14:00:00', 'excluido', ((CURRENT_DATE - 10) + TIME '14:00:00') AT TIME ZONE 'America/Fortaleza', now() - INTERVAL '3 days'),
+    ('60000000-0000-0000-0000-000000000006', '40000000-0000-0000-0000-000000000006', 'https://example.com/replays/replay06.mp4', CURRENT_DATE - 2, '15:00:00', 'disponivel', ((CURRENT_DATE - 2) + TIME '15:00:00') AT TIME ZONE 'America/Fortaleza', now() + INTERVAL '5 days'),
+    ('60000000-0000-0000-0000-000000000007', '40000000-0000-0000-0000-000000000007', NULL, CURRENT_DATE - 1, '16:00:00', 'pendente', ((CURRENT_DATE - 1) + TIME '16:00:00') AT TIME ZONE 'America/Fortaleza', now() + INTERVAL '6 days'),
+    ('60000000-0000-0000-0000-000000000008', '40000000-0000-0000-0000-000000000008', 'https://example.com/replays/replay08.mp4', CURRENT_DATE - 8, '17:00:00', 'excluido', ((CURRENT_DATE - 8) + TIME '17:00:00') AT TIME ZONE 'America/Fortaleza', now() - INTERVAL '1 day'),
+    ('60000000-0000-0000-0000-000000000009', '40000000-0000-0000-0000-000000000009', 'https://example.com/replays/replay09.mp4', CURRENT_DATE - 1, '18:00:00', 'disponivel', ((CURRENT_DATE - 1) + TIME '18:00:00') AT TIME ZONE 'America/Fortaleza', now() + INTERVAL '6 days'),
+    ('60000000-0000-0000-0000-000000000010', '40000000-0000-0000-0000-000000000010', NULL, CURRENT_DATE, '19:00:00', 'pendente', (CURRENT_DATE + TIME '19:00:00') AT TIME ZONE 'America/Fortaleza', now() + INTERVAL '7 days'),
+    ('61000000-0000-0000-0000-000000000005', '41000000-0000-0000-0000-000000000001', NULL, CURRENT_DATE - 10, '14:00', 'excluido', ((CURRENT_DATE - 10) + TIME '14:00:00') AT TIME ZONE 'America/Fortaleza', now() - INTERVAL '3 days')
 ON CONFLICT (id_replay) DO NOTHING;
 
 
