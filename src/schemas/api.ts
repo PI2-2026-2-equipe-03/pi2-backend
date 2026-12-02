@@ -42,6 +42,7 @@ export const replaySchema = z.object({
     sponsors: z.array(z.object({ id, name: z.string(), imageUrl: z.string().nullable() })),
 })
 export const replayListItemSchema = replaySchema.extend({
+    recordedAt: z.iso.datetime(),
     courtName: z.string(),
     arenaName: z.string(),
     city: z.string(),
@@ -94,6 +95,25 @@ export const agentTokenResponseSchema = z.object({
     arenaCode: z.string(),
     token: z.string(),
     revokedAgents: z.number(),
+})
+
+export const revokeAgentTokenResponseSchema = z.object({
+    arenaId: id,
+    arenaCode: z.string(),
+    revokedAgents: z.number(),
+})
+
+// Status do token do agente por arena: agent null = arena sem token ativo.
+export const arenaAgentTokenSchema = z.object({
+    id,
+    codigo: z.string(),
+    nome: z.string(),
+    cidade: z.string(),
+    agent: z.object({
+        id,
+        createdAt: z.string(),
+        lastContactAt: z.string().nullable(),
+    }).nullable(),
 })
 
 export const arenaSchema = z.object({

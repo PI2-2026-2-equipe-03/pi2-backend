@@ -17,8 +17,12 @@ import {
     managerRequestListItemSchema,
     arenaParamsSchema,
     agentTokenResponseSchema,
+    revokeAgentTokenResponseSchema,
+    arenaAgentTokenSchema,
+    arenasQuerySchema,
+    paginatedData,
 } from '../schemas/api.js'
-import { issueAgentToken } from '../services/agent-token.js'
+import { issueAgentToken, revokeAgentToken } from '../services/agent-token.js'
 import { notify } from '../services/notifications.js'
 import { managerApprovedEmail, managerRejectedEmail } from '../services/email-templates.js'
 
@@ -63,6 +67,56 @@ export async function managementController(app: FastifyInstance) {
         const { agentId, arenaId, arenaCode, token, revokedAgents } = result.issued
         request.log.info({ agentId, arenaId, arenaCode, revokedAgents }, 'Token do agente gerado')
         return reply.code(201).header('cache-control', 'no-store').send({ agentId, arenaId, arenaCode, token, revokedAgents })
+    })
+
+    // Revoga o token ativo da arena sem gerar outro (desativa o agente; a linha fica como histórico).
+    app.delete('/arenas/:id/agent-token', {
+        ...docOnly, preHandler: [requireAuth, requireRole('ADM')],
+        schema: {
+            tags: ['arenas'], summary: 'Revogar token do agente da arena', security,
+            params: arenaParamsSchema,
+            response: { 200: revokeAgentTokenResponseSchema, 400: errorSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema },
+        },
+    }, async request => {
+        const { id } = parse(z.object({ id: uuid }), request.params)
+        const result = await revokeAgentToken(app.pg, id)
+        if (!result.ok) throw new HttpError(404, 'Arena não encontrada', 'NOT_FOUND')
+        request.log.info(result.revoked, 'Token do agente revogado')
+        return result.revoked
+    })
+
+    // Arenas com o status do token do agente, para a interface decidir entre gerar, gerar novo ou revogar.
+    app.get('/arenas/agent-tokens', {
+        ...docOnly, preHandler: [requireAuth, requireRole('ADM')],
+        schema: {
+            tags: ['arenas'], summary: 'Listar arenas com o status do token do agente', security,
+            querystring: arenasQuerySchema,
+            response: { 200: paginatedData(z.array(arenaAgentTokenSchema)), 400: errorSchema, 401: errorSchema, 403: errorSchema },
+        },
+    }, async request => {
+        const { cidade, q, page, limit } = parse(arenasQuerySchema, request.query)
+        const filters = [cidade?.trim() || null, q?.trim() || null]
+        const where = `($1::text IS NULL OR a.cidade ILIKE '%' || $1 || '%') AND ($2::text IS NULL OR a.nome ILIKE '%' || $2 || '%')`
+        const [list, count] = await Promise.all([
+            app.pg.query(`SELECT a.id_arena AS id, a.codigo_arena AS codigo, a.nome, a.cidade, ag.id_agente, ag.criado_em, ag.ultimo_contato_em
+      FROM arena a
+      LEFT JOIN LATERAL (SELECT id_agente, criado_em, ultimo_contato_em FROM agente
+        WHERE id_arena = a.id_arena AND ativo ORDER BY criado_em DESC LIMIT 1) ag ON true
+      WHERE ${where} ORDER BY a.nome, a.id_arena LIMIT $3 OFFSET $4`, [...filters, limit, (page - 1) * limit]),
+            app.pg.query(`SELECT count(*)::int AS total FROM arena a WHERE ${where}`, filters),
+        ])
+        const total = count.rows[0].total
+        return {
+            data: list.rows.map(r => ({
+                id: r.id, codigo: r.codigo, nome: r.nome, cidade: r.cidade,
+                agent: r.id_agente ? {
+                    id: r.id_agente,
+                    createdAt: new Date(r.criado_em).toISOString(),
+                    lastContactAt: r.ultimo_contato_em ? new Date(r.ultimo_contato_em).toISOString() : null,
+                } : null,
+            })),
+            pagination: { total, totalPages: Math.ceil(total / limit), currentPage: page, limit },
+        }
     })
 
     app.get('/manager/metrics', {

@@ -585,7 +585,7 @@ Para executar dentro do contêiner:
 docker compose exec backend npm run agent:token -- <id_arena>
 ```
 
-Para revogar um agente sem gerar outro token, é possível desativar o agente no banco, alterando o campo `agente.ativo` para `false`.
+Para revogar o token sem gerar outro, o administrador usa `DELETE /api/arenas/{id}/agent-token`. O agente é desativado (`agente.ativo = false`), não apagado, para manter o histórico. Para saber quais arenas têm token ativo, use `GET /api/arenas/agent-tokens`.
 
 Em bancos já existentes, deve-se verificar e aplicar as migrações:
 

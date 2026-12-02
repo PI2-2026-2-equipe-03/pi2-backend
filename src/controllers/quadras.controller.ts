@@ -129,6 +129,25 @@ export async function quadrasController(app: FastifyInstance) {
         return { data: result.rows[0] };
     });
 
+    r.get("/courts/mine", {
+        ...docOnly, preHandler: [requireAuth, requireRole("CLI", "ADM")],
+        schema: {
+            tags: ["quadras"], summary: "Listar quadras para gestão (ADM: todas; CLI: só as próprias)", security,
+            querystring: quadrasQuerySchema,
+            response: { 200: data(z.array(quadraSchema)), 400: errorSchema, 401: errorSchema, 403: errorSchema },
+        },
+    }, async request => {
+        const { arenaId, disponivel } = parse(quadrasQuerySchema, request.query);
+        const result = await app.pg.query(
+            `SELECT ${COLS} FROM quadra q JOIN arena a ON a.id_arena = q.id_arena
+         WHERE ($1::uuid IS NULL OR q.id_arena = $1) AND ($2::boolean IS NULL OR q.disponivel = $2)
+           AND (EXISTS(SELECT 1 FROM usuario_auth ua JOIN administrador ad ON ad.id_usuario = ua.id_usuario WHERE ua.id_auth = $3)
+             OR EXISTS(SELECT 1 FROM usuario_auth ua WHERE ua.id_usuario = a.id_gestor AND ua.id_auth = $3))
+         ORDER BY q.nome, q.id_quadra`,
+            [arenaId ?? null, disponivel === undefined ? null : disponivel === "true", request.authUser!.id]);
+        return { data: result.rows };
+    });
+
     r.delete("/courts/:id", {
         ...docOnly, preHandler: [requireAuth, requireRole("CLI", "ADM")],
         schema: {

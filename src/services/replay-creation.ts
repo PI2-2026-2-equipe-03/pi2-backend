@@ -8,6 +8,8 @@ export const REPLAY_FIELDS = `r.id_replay AS id, r.id_quadra AS "courtId", r.arq
   r.criado_em AS "createdAt", r.expira_em AS "expiresAt", r.status,
   r.duracao_segundos AS duration, r.patrocinadores AS sponsors`
 
+export const REPLAY_RECORDED_AT = `(r.data_geracao + r.hora_geracao) AT TIME ZONE 'America/Fortaleza'`
+
 export type CourtAccess = { arenaId: string; ownerAuthId: string | null }
 
 // Datas vêm do pg como Date e são serializadas em ISO 8601 na resposta.
