@@ -29,17 +29,17 @@ const updateSchema = z.object({
     fotoUrl,
 }).strict().refine(b => Object.keys(b).length > 0, "Informe ao menos um campo");
 
-export async function arenasController(app: FastifyInstance) {
-    async function quemSou(app: FastifyInstance, authId: string) {
-        const r = await app.pg.query(
-            `SELECT ua.id_usuario AS id, p.codigo FROM usuario_auth ua
+async function quemSou(app: FastifyInstance, authId: string) {
+    const r = await app.pg.query(
+        `SELECT ua.id_usuario AS id, p.codigo FROM usuario_auth ua
      JOIN usuario u ON u.id_usuario = ua.id_usuario
      JOIN perfil p ON p.id_perfil = u.id_perfil WHERE ua.id_auth = $1`,
-            [authId]
-        );
-        return r.rows[0] as { id: string; codigo: "ADM" | "CLI" | "USR" };
-    }
+        [authId]
+    );
+    return r.rows[0] as { id: string; codigo: "ADM" | "CLI" | "USR" };
+}
 
+export async function arenasController(app: FastifyInstance) {
     const erros = { 400: errorSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema, 409: errorSchema };
     const r = app.withTypeProvider<ZodTypeProvider>();
 
@@ -55,17 +55,16 @@ export async function arenasController(app: FastifyInstance) {
                 500: errorSchema,
             },
         },
-    },
-async (request, reply) => {
-                const { cidade, q, page, limit } = parse(arenasQuerySchema, request.query)
+    }, async (request, reply) => {
+        const { cidade, q, page, limit } = parse(arenasQuerySchema, request.query)
 
-            const cidadeFiltro = cidade?.trim() || null;
-            const nomeFiltro = q?.trim() || null;
-            const offset = (page - 1) * limit;
+        const cidadeFiltro = cidade?.trim() || null;
+        const nomeFiltro = q?.trim() || null;
+        const offset = (page - 1) * limit;
 
-            try {
-                const result = await app.pg.query(
-                    `
+        try {
+            const result = await app.pg.query(
+                `
                     SELECT ${COLS}, COUNT(*) OVER() AS total
                     FROM arena
                     WHERE
@@ -75,14 +74,14 @@ async (request, reply) => {
                     ORDER BY nome ASC, id_arena ASC
                     LIMIT $3 OFFSET $4
                     `,
-                    [cidadeFiltro, nomeFiltro, limit, offset]
-                );
+                [cidadeFiltro, nomeFiltro, limit, offset]
+            );
 
-                let total = Number(result.rows[0]?.total ?? 0);
+            let total = Number(result.rows[0]?.total ?? 0);
 
-                if (result.rows.length === 0) {
-                    const countResult = await app.pg.query(
-                        `
+            if (result.rows.length === 0) {
+                const countResult = await app.pg.query(
+                    `
                         SELECT COUNT(*) AS total
                         FROM arena
                         WHERE
@@ -90,34 +89,57 @@ async (request, reply) => {
                             AND
                             ($2::text IS NULL OR nome ILIKE '%' || $2 || '%')
                         `,
-                        [cidadeFiltro, nomeFiltro]
-                    );
+                    [cidadeFiltro, nomeFiltro]
+                );
 
-                    total = Number(countResult.rows[0]?.total ?? 0);
-                }
-
-                const rows = result.rows.map(({ total: _total, ...arena }) => arena);
-
-                return reply.code(200).send({
-                    data: rows,
-                    pagination: {
-                        total,
-                        totalPages: Math.ceil(total / limit),
-                        currentPage: page,
-                        limit,
-                    },
-                });
-            } catch (error) {
-                request.log.error(error, "Erro ao listar arenas");
-                return reply.code(500).send({
-                    error: { message: "Erro interno ao consultar arenas" },
-                });
+                total = Number(countResult.rows[0]?.total ?? 0);
             }
-        });
+
+            const rows = result.rows.map(({ total: _total, ...arena }) => arena);
+
+            return reply.code(200).send({
+                data: rows,
+                pagination: {
+                    total,
+                    totalPages: Math.ceil(total / limit),
+                    currentPage: page,
+                    limit,
+                },
+            });
+        } catch (error) {
+            request.log.error(error, "Erro ao listar arenas");
+            return reply.code(500).send({
+                error: { message: "Erro interno ao consultar arenas" },
+            });
+        }
+    });
+
+    r.get("/arenas/mine", {
+        ...docOnly, preHandler: [requireAuth, requireRole("CLI", "ADM")],
+        schema: {
+            tags: ["arenas"], summary: "Listar arenas para gestão (ADM: todas; CLI: só as próprias)", security,
+            querystring: arenasQuerySchema,
+            response: { 200: paginatedData(z.array(arenaSchema)), 400: errorSchema, 401: errorSchema, 403: errorSchema },
+        },
+    }, async request => {
+        const { cidade, q, page, limit } = parse(arenasQuerySchema, request.query);
+        const me = await quemSou(app, request.authUser!.id);
+        const filters = [cidade?.trim() || null, q?.trim() || null, me.codigo === "ADM" ? null : me.id];
+        const where = `($1::text IS NULL OR cidade ILIKE '%' || $1 || '%') AND ($2::text IS NULL OR nome ILIKE '%' || $2 || '%')
+                   AND ($3::uuid IS NULL OR id_gestor = $3)`;
+        const [list, count] = await Promise.all([
+            app.pg.query(`SELECT ${COLS} FROM arena WHERE ${where} ORDER BY nome, id_arena LIMIT $4 OFFSET $5`,
+                [...filters, limit, (page - 1) * limit]),
+            app.pg.query(`SELECT count(*)::int AS total FROM arena WHERE ${where}`, filters),
+        ]);
+        const total = count.rows[0].total;
+        return { data: list.rows, pagination: { total, totalPages: Math.ceil(total / limit), currentPage: page, limit } };
+    });
+
     r.get("/arenas/:id", {
         ...docOnly,
         schema: {
-            tags: ["arenas"], summary: "Consultar arena", pparams: paramsSchema,
+            tags: ["arenas"], summary: "Consultar arena", params: paramsSchema,
             response: { 200: data(arenaSchema), 400: errorSchema, 404: errorSchema }
         },
     }, async request => {
