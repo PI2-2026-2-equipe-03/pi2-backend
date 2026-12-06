@@ -54,11 +54,15 @@ app.setSerializerCompiler(serializerCompiler);
     const { app, query } = await criarApp();
 
     try {
-      await app.inject("/arenas?cidade=Bel%C3%A9m");
+      const response = await app.inject("/arenas?cidade=Bel%C3%A9m");
 
+      expect(response.statusCode).toBe(200);
+      expect(response.json().data).toHaveLength(1);
+      expect(response.json().data[0].cidade).toBe("Belém");
+      // Verifica que o filtro foi passado corretamente (sem acoplar à assinatura completa)
       expect(query).toHaveBeenCalledWith(
         expect.any(String),
-        ["Belém", null]
+        expect.arrayContaining(["Belém", null])
       );
     } finally {
       await app.close();
@@ -69,11 +73,15 @@ app.setSerializerCompiler(serializerCompiler);
     const { app, query } = await criarApp();
 
     try {
-      await app.inject("/arenas?q=Mendes");
+      const response = await app.inject("/arenas?q=Mendes");
 
+      expect(response.statusCode).toBe(200);
+      expect(response.json().data).toHaveLength(1);
+      expect(response.json().data[0].nome).toBe("Arena Mendes");
+      // Verifica que o filtro foi passado corretamente (sem acoplar à assinatura completa)
       expect(query).toHaveBeenCalledWith(
         expect.any(String),
-        [null, "Mendes"]
+        expect.arrayContaining([null, "Mendes"])
       );
     } finally {
       await app.close();
@@ -84,11 +92,16 @@ app.setSerializerCompiler(serializerCompiler);
     const { app, query } = await criarApp();
 
     try {
-      await app.inject("/arenas?cidade=Bel%C3%A9m&q=Mendes");
+      const response = await app.inject("/arenas?cidade=Bel%C3%A9m&q=Mendes");
 
+      expect(response.statusCode).toBe(200);
+      expect(response.json().data).toHaveLength(1);
+      expect(response.json().data[0].cidade).toBe("Belém");
+      expect(response.json().data[0].nome).toBe("Arena Mendes");
+      // Verifica que os filtros foram passados corretamente (sem acoplar à assinatura completa)
       expect(query).toHaveBeenCalledWith(
         expect.any(String),
-        ["Belém", "Mendes"]
+        expect.arrayContaining(["Belém", "Mendes"])
       );
     } finally {
       await app.close();
