@@ -15,6 +15,8 @@ import {
     data,
     managerRequestsQuerySchema,
     managerRequestListItemSchema,
+    managerItemSchema,
+    managersQuerySchema,
     arenaParamsSchema,
     agentTokenResponseSchema,
     revokeAgentTokenResponseSchema,
@@ -30,6 +32,16 @@ const security: { [key: string]: string[] }[] = [
     { bearerAuth: [] },
     { cookieAuth: [] },
 ]
+
+// Identidade no banco do produto (id no espaço de ids do produto + perfil),
+// separada da sessão de auth que só garante o id_auth.
+async function quemSou(app: FastifyInstance, authId: string) {
+    const r = await app.pg.query(
+        `SELECT ua.id_usuario AS id, p.codigo FROM usuario_auth ua
+     JOIN usuario u ON u.id_usuario = ua.id_usuario
+     JOIN perfil p ON p.id_perfil = u.id_perfil WHERE ua.id_auth = $1`, [authId])
+    return r.rows[0] as { id: string; codigo: 'ADM' | 'CLI' | 'USR' }
+}
 
 
 export async function managementController(app: FastifyInstance) {
@@ -117,6 +129,31 @@ export async function managementController(app: FastifyInstance) {
             })),
             pagination: { total, totalPages: Math.ceil(total / limit), currentPage: page, limit },
         }
+    })
+
+    // Gestores de arena para o seletor de cliente do cadastro de arenas (F7-03).
+    // O id devolvido é o gestor_arena.id_usuario, que o POST /arenas espera em clienteId.
+    app.get('/managers', {
+        ...docOnly, preHandler: [requireAuth, requireRole('ADM')],
+        schema: {
+            tags: ['arenas'], summary: 'Listar gestores de arena', security,
+            querystring: managersQuerySchema,
+            response: { 200: paginatedData(z.array(managerItemSchema)), 400: errorSchema, 401: errorSchema, 403: errorSchema },
+        },
+    }, async request => {
+        const { q, page, limit } = parse(managersQuerySchema, request.query)
+        const me = await quemSou(app, request.authUser!.id)
+        if (me.codigo !== 'ADM') throw new HttpError(403, 'Apenas administradores podem listar gestores')
+        const like = q ? `%${q}%` : null
+        const where = '($1::text IS NULL OR u.nome ILIKE $1 OR u.email ILIKE $1)'
+        const [list, count] = await Promise.all([
+            app.pg.query(`SELECT ga.id_usuario::text AS id, u.nome AS name, u.email AS email
+      FROM gestor_arena ga JOIN usuario u ON u.id_usuario = ga.id_usuario
+      WHERE ${where} ORDER BY u.nome, u.email LIMIT $2 OFFSET $3`, [like, limit, (page - 1) * limit]),
+            app.pg.query(`SELECT count(*)::int AS total FROM gestor_arena ga JOIN usuario u ON u.id_usuario = ga.id_usuario WHERE ${where}`, [like]),
+        ])
+        const total = count.rows[0].total
+        return { data: list.rows, pagination: { total, totalPages: Math.ceil(total / limit), currentPage: page, limit } }
     })
 
     app.get('/manager/metrics', {

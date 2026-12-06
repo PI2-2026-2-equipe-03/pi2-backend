@@ -3,7 +3,8 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { parse, uuid } from "../http/errors.js";
 import { docOnly } from "../schemas/doc-only.js";
-import { data, errorSchema, quadraSchema, quadrasQuerySchema } from "../schemas/api.js";
+import { data, errorSchema, paginatedData, quadraSchema, quadrasQuerySchema, recordingLogSchema, recordingLogsQuerySchema } from "../schemas/api.js";
+import { listarLogsPorQuadra } from "../repositories/recording-log.repository.js";
 import { requireAuth } from "../middlewares/require-auth.js";
 import { requireRole } from "../middlewares/require-role.js";
 import { HttpError, replayParams } from "../http/errors.js";
@@ -22,6 +23,14 @@ const COLS = `q.id_quadra AS id, q.id_arena AS "arenaId", q.nome, q.disponivel, 
 const permissao = `
   EXISTS(SELECT 1 FROM usuario_auth ua WHERE ua.id_usuario = a.id_gestor AND ua.id_auth = $2) AS owner,
   EXISTS(SELECT 1 FROM usuario_auth ua JOIN administrador ad ON ad.id_usuario = ua.id_usuario WHERE ua.id_auth = $2) AS admin`;
+
+async function quemSou(app: FastifyInstance, authId: string) {
+    const r = await app.pg.query(
+        `SELECT ua.id_usuario AS id, p.codigo FROM usuario_auth ua
+     JOIN usuario u ON u.id_usuario = ua.id_usuario
+     JOIN perfil p ON p.id_perfil = u.id_perfil WHERE ua.id_auth = $1`, [authId]);
+    return r.rows[0] as { id: string; codigo: "ADM" | "CLI" | "USR" };
+}
 
 export async function quadrasController(app: FastifyInstance) {
     const r = app.withTypeProvider<ZodTypeProvider>();
@@ -146,6 +155,53 @@ export async function quadrasController(app: FastifyInstance) {
          ORDER BY q.nome, q.id_quadra`,
             [arenaId ?? null, disponivel === undefined ? null : disponivel === "true", request.authUser!.id]);
         return { data: result.rows };
+    });
+
+    r.get("/courts/:id/recording-logs", {
+        ...docOnly, preHandler: [requireAuth, requireRole("CLI", "ADM")],
+        schema: {
+            tags: ["quadras"], summary: "Listar logs de gravação da quadra", security,
+            params: replayParams, querystring: recordingLogsQuerySchema,
+            response: {
+                200: paginatedData(z.array(recordingLogSchema)),
+                400: errorSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema,
+            },
+        },
+    }, async request => {
+        const { id } = parse(replayParams, request.params);
+        const { resultado, page, limit } = parse(recordingLogsQuerySchema, request.query);
+        const me = await quemSou(app, request.authUser!.id);
+        // ADM consulta qualquer quadra (404 se não existir); CLI só as da própria arena (403).
+        const found = await app.pg.query(
+            `SELECT (a.id_gestor = $2) AS owner, ($3::text = 'ADM') AS admin
+      FROM quadra q JOIN arena a ON a.id_arena = q.id_arena WHERE q.id_quadra = $1`,
+            [id, me.id, me.codigo]);
+        if (!found.rows.length) {
+            if (me.codigo === "ADM") throw new HttpError(404, "Quadra não encontrada");
+            throw new HttpError(403, "Você não tem permissão para acessar os logs desta quadra");
+        }
+        if (!found.rows[0].owner && !found.rows[0].admin)
+            throw new HttpError(403, "Você não tem permissão para acessar os logs desta quadra");
+        const [logs, count] = await Promise.all([
+            listarLogsPorQuadra(app.pg, id, { result: resultado, limit, offset: (page - 1) * limit }),
+            app.pg.query(
+                `SELECT count(*)::int AS total FROM gravacao_log
+      WHERE id_quadra = $1 AND ($2::text IS NULL OR resultado = $2)`,
+                [id, resultado ?? null]),
+        ]);
+        const total = count.rows[0].total;
+        return {
+            data: logs.map(l => ({
+                id: l.id,
+                idCamera: l.cameraId ?? null,
+                idReplay: l.replayId ?? null,
+                origem: l.origin,
+                resultado: l.result,
+                erroMensagem: l.errorMessage ?? null,
+                criadoEm: new Date(l.createdAt).toISOString(),
+            })),
+            pagination: { total, totalPages: Math.ceil(total / limit), currentPage: page, limit },
+        };
     });
 
     r.delete("/courts/:id", {

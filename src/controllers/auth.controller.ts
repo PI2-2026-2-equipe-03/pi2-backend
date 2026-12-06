@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { fromNodeHeaders } from 'better-auth/node'
 import { z } from 'zod'
-import { auth, authPool, authLockPool } from '../lib/auth.js'
+import { auth, authPool, authLockPool, SESSION_EXPIRES_IN } from '../lib/auth.js'
 import { HttpError, parse, phone, strongPassword } from '../http/errors.js'
 import { registrarFalha, limparTentativas } from '../services/account-lockout.js'
 import { requireAuth } from '../middlewares/require-auth.js'
@@ -49,10 +49,10 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
         const existing = await authPool.query(`SELECT 1 FROM usuario WHERE lower(email)=$1 OR regexp_replace(telefone,'[^0-9]','','g')=$2`, [data.email, data.phone])
         if (existing.rowCount) throw new HttpError(409, 'E-mail ou telefone já vinculado a uma conta')
         const { confirmPassword, ...payload } = data
-        body = { ...payload, rememberMe: true }
+        body = payload
     }
 
-    if (isLogin) body = { ...parse(login, body), rememberMe: true }
+    if (isLogin) body = parse(login, body)
 
     const headers = fromNodeHeaders(request.headers)
 
@@ -118,7 +118,7 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
     if (isLogin && path) {
         const role = await authPool.query(`SELECT CASE WHEN ad.id_usuario IS NOT NULL THEN 'ADMIN' WHEN ga.id_usuario IS NOT NULL THEN 'MANAGER' ELSE 'USER' END AS role
       FROM usuario_auth ua LEFT JOIN administrador ad ON ad.id_usuario=ua.id_usuario LEFT JOIN gestor_arena ga ON ga.id_usuario=ua.id_usuario WHERE ua.id_auth=$1`, [payload.user.id])
-        return reply.code(200).send({ token: payload.token, expiresIn: 1800, user: { ...payload.user, role: role.rows[0]?.role ?? 'USER' } })
+        return reply.code(200).send({ token: payload.token, expiresIn: SESSION_EXPIRES_IN, user: { ...payload.user, role: role.rows[0]?.role ?? 'USER' } })
     }
 
     if (isSignup && path) return reply.code(201).send({ ...payload.user, role: 'USER' })

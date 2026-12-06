@@ -10,6 +10,10 @@ import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// SESSION_EXPIRES_IN é lido com import dinâmico dentro do teste: um import de
+// módulo inicializaria os pools de lib/auth.js antes de beforeAll sobrescrever
+// DATABASE_URL, e o Better Auth gravaria no banco de dev em vez do banco de teste.
+
 if (!process.env.TEST_DATABASE_URL) throw new Error('Defina TEST_DATABASE_URL apontando para um PostgreSQL local com permissão CREATEDB. A suíte cria e remove um banco exclusivo.')
 const adminPool = new Pool({ connectionString: process.env.TEST_DATABASE_URL })
 const databaseName = `b302_test_${randomUUID().replaceAll('-', '')}`
@@ -126,11 +130,12 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         const orphans = await db.query('SELECT 1 FROM "user" u LEFT JOIN usuario_auth ua ON ua.id_auth=u.id WHERE ua.id_auth IS NULL')
         expect(orphans.rowCount).toBe(0)
     })
-    it('login inválido retorna 401 e sessão válida informa 1800 segundos', async () => {
+    it('login inválido retorna 401 e sessão válida informa SESSION_EXPIRES_IN segundos', async () => {
         const response = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'atleta@b302.example', password: 'SenhaErrada1!' } })
         expect(response.statusCode).toBe(401)
         const valid = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'atleta@b302.example', password } })
-        expect(valid.json().expiresIn).toBe(1800)
+        const { SESSION_EXPIRES_IN } = await import('../lib/auth.js')
+        expect(valid.json().expiresIn).toBe(SESSION_EXPIRES_IN)
         expect(valid.json().user.role).toBe('USER')
     })
     it('preserva signup/login nativos e autenticação por cookie do Better Auth', async () => {
