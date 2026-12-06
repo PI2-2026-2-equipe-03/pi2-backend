@@ -173,6 +173,42 @@ Status: `401 Unauthorized`: sessão ausente, inválida ou expirada.
 
 Status: `403 Forbidden`: cadastro do usuário incompleto.
 
+### DELETE /me
+
+Encerra a conta do usuário autenticado. Exige uma sessão válida e a confirmação da senha atual.
+
+**Autenticação:** `Authorization: Bearer <token>`.
+
+### Entrada
+
+```json
+{
+  "password": "senha-atual"
+}
+```
+
+### Saída de sucesso
+
+Status: `200 OK`
+
+```json
+{
+  "message": "Conta encerrada com sucesso"
+}
+```
+
+### Possíveis erros
+
+- `400 Bad Request`: senha ausente ou entrada inválida.
+- `401 Unauthorized`: sessão ausente, inválida ou expirada.
+- `403 Forbidden`: senha incorreta ou perfil do usuário não encontrado.
+- `409 Conflict`: gestor ainda possui arenas vinculadas ou usuário é o último administrador.
+- `429 Too Many Requests`: conta temporariamente bloqueada por tentativas inválidas.
+
+O encerramento revoga o acesso e as sessões, remove os vínculos de perfil administrativo ou de gestor e anonimiza os dados básicos do usuário. Gestores devem remover suas arenas antes do encerramento; o último administrador não pode encerrar a própria conta.
+
+Após a conclusão da operação, a API envia `accountClosedEmail` por meio de `notify()`. Falhas no envio são registradas em log e não desfazem o encerramento.
+
 ## 3. Solicitar recuperação de senha
 
 ### POST /auth/forgot-password

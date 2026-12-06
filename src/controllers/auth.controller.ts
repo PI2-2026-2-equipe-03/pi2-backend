@@ -28,6 +28,10 @@ const login = z.object({
 async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, path?: string) {
     const pathname = path ?? new URL(request.url, 'http://localhost').pathname
 
+    if (pathname === '/api/auth/delete-user') {
+        throw new HttpError(404, 'Use DELETE /api/me para encerrar sua conta')
+    }
+
     if (pathname === '/api/auth/request-password-reset' || pathname.startsWith('/api/auth/reset-password') || pathname === '/api/auth/forget-password') {
         throw new HttpError(404, 'Use /auth/forgot-password e /auth/reset-password para recuperação de senha')
     }
@@ -78,7 +82,9 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
         const client = await authLockPool.connect()
         try {
             await client.query('BEGIN')
-            await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [email + ':' + request.ip])
+            for (const key of ['login-email:' + email, email + ':' + request.ip]) {
+                await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [key])
+            }
             const blocked = await client.query(`SELECT 1 FROM auth_login_attempt WHERE email=$1 AND ip=$2 AND bloqueado_ate > now()`, [email, request.ip])
             if (blocked.rowCount) throw new HttpError(429, 'Conta temporariamente bloqueada por 15 minutos')
             result = await execute()
@@ -128,6 +134,10 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
 
 export async function handleAuth(request: FastifyRequest, reply: FastifyReply, path?: string) {
     const pathname = path ?? new URL(request.url, 'http://localhost').pathname
+
+    if (pathname === '/api/auth/delete-user') {
+        throw new HttpError(404, 'Use DELETE /api/me para encerrar sua conta')
+    }
 
     if (request.method !== 'POST' || pathname !== '/api/auth/sign-up/email') return handleAuthUnlocked(request, reply, path)
 

@@ -545,7 +545,7 @@ Fluxos que enviam email hoje:
 
 Com exceção da recuperação de senha, esses envios são avisos sobre uma operação já concluída: passam pelo helper `notify()` (`src/services/notifications.ts`), que nunca propaga erro. Uma falha no envio, ou o SMTP não configurado, só gera log e não altera a resposta da API. O log não leva destinatário, corpo nem token.
 
-Pendência: `accountClosedEmail` (conta encerrada) ainda não tem fluxo, porque não existe rota de encerramento de conta.
+O encerramento de conta está disponível em `DELETE /api/me`. A rota exige autenticação e confirmação da senha, bloqueia o encerramento pelo último administrador e por gestores que ainda possuem arenas, revoga as sessões e anonimiza os dados básicos do usuário. Após o `COMMIT`, envia `accountClosedEmail` por `notify()`; falhas no SMTP não desfazem a operação.
 
 ### 11.4. Agente da arena
 

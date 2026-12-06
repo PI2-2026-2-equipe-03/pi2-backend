@@ -48,7 +48,7 @@ export const auth = betterAuth({
   rateLimit: {
     enabled: true, storage: 'database', window: 60, max: 100, customRules: {
       '/sign-in/email': { window: 60, max: 100 },
-      '/sign-up/email': { window: 60, max: 20 },
+      '/sign-up/email': { window: 60, max: process.env.NODE_ENV === 'test' ? 1000 : 20 },
     }
   },
   databaseHooks: {

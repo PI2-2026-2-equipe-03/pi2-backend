@@ -920,6 +920,163 @@ expect((await app.inject({
         expect(native.statusCode).toBe(400)
         expect(native.json().error.code).toBe('VALIDATION_ERROR')
     })
+    it('B6-28 bloqueia exclusao nativa, senha incorreta, gestor com arena e ultimo admin', async () => {
+        const owner = await account('encerramentosenha', '85911110008')
+        const nativeDelete = await app.inject({
+            method: 'POST',
+            url: '/api/auth/delete-user',
+            headers: bearer(owner.token),
+            payload: { password },
+        })
+        expect(nativeDelete.statusCode).toBe(404)
+
+        const wrongPassword = await app.inject({
+            method: 'DELETE',
+            url: '/api/me',
+            headers: bearer(owner.token),
+            payload: { password: 'SenhaErrada1!' },
+        })
+        expect(wrongPassword.statusCode).toBe(403)
+
+        const intact = await db.query(
+            `SELECT u.encerrado_em
+             FROM usuario u JOIN usuario_auth ua ON ua.id_usuario=u.id_usuario
+             WHERE ua.id_auth=$1`,
+            [owner.id],
+        )
+        expect(intact.rows[0].encerrado_em).toBeNull()
+
+        const managerResponse = await app.inject({
+            method: 'DELETE',
+            url: '/api/me',
+            headers: bearer(manager.token),
+            payload: { password },
+        })
+        expect(managerResponse.statusCode).toBe(409)
+        expect(managerResponse.json().error.code).toBe('ACCOUNT_HAS_ARENAS')
+
+        const adminResponse = await (async () => {
+            const otherAdmins = await db.query<{ id_usuario: string }>(
+                `SELECT id_usuario FROM administrador
+                 WHERE id_usuario <> (
+                     SELECT id_usuario FROM usuario_auth WHERE id_auth = $1
+                 )`,
+                [admin.id],
+            )
+
+            try {
+                await db.query(
+                    `DELETE FROM administrador
+                     WHERE id_usuario <> (
+                         SELECT id_usuario FROM usuario_auth WHERE id_auth = $1
+                     )`,
+                    [admin.id],
+                )
+
+                return await app.inject({
+                    method: 'DELETE',
+                    url: '/api/me',
+                    headers: bearer(admin.token),
+                    payload: { password },
+                })
+            } finally {
+                await db.query(
+                    `INSERT INTO administrador (id_usuario)
+                     SELECT unnest($1::uuid[])
+                     ON CONFLICT (id_usuario) DO NOTHING`,
+                    [otherAdmins.rows.map((row) => row.id_usuario)],
+                )
+            }
+        })()
+        expect(adminResponse.statusCode).toBe(409)
+        expect(adminResponse.json().error.code).toBe('LAST_ADMIN')
+    })
+
+    it('B6-28 encerra a conta, anonimiza o perfil, revoga a sessao e envia aviso', async () => {
+        const owner = await account('encerramento', '85911110009')
+        const profileId = (await db.query(
+            'SELECT id_usuario FROM usuario_auth WHERE id_auth=$1',
+            [owner.id],
+        )).rows[0].id_usuario
+        const sentBefore = deliveries.length
+
+        const response = await app.inject({
+            method: 'DELETE',
+            url: '/api/me',
+            headers: bearer(owner.token),
+            payload: { password },
+        })
+
+        expect(response.statusCode, response.body).toBe(200)
+        expect(response.json()).toEqual({ message: 'Conta encerrada com sucesso' })
+        expect(deliveries).toHaveLength(sentBefore + 1)
+        expect(deliveries.at(-1)).toMatchObject({
+            to: 'encerramento@b302.example',
+            subject: expect.stringContaining('encerrada'),
+        })
+
+        const profile = (await db.query(
+            `SELECT nome,email,telefone,senha_hash,id_perfil,encerrado_em
+             FROM usuario WHERE id_usuario=$1`,
+            [profileId],
+        )).rows[0]
+
+        expect(profile).toMatchObject({
+            nome: 'Conta encerrada',
+            email: `encerrada-${profileId}@conta-encerrada.invalid`,
+            telefone: null,
+            senha_hash: null,
+            id_perfil: 3,
+        })
+        expect(profile.encerrado_em).not.toBeNull()
+
+        expect((await db.query('SELECT 1 FROM "user" WHERE id=$1', [owner.id])).rowCount).toBe(0)
+        expect((await db.query('SELECT 1 FROM "session" WHERE "userId"=$1', [owner.id])).rowCount).toBe(0)
+        expect((await db.query('SELECT 1 FROM usuario_auth WHERE id_auth=$1', [owner.id])).rowCount).toBe(0)
+
+        const afterClosure = await app.inject({
+            url: '/api/replays',
+            headers: bearer(owner.token),
+        })
+        expect(afterClosure.statusCode).toBe(401)
+    })
+
+    it('B6-28 permite encerrar gestor sem arena e nao desfaz fechamento se o email falhar', async () => {
+        const owner = await account('gestorsemarena', '85911110010')
+        const profileId = (await db.query(
+            'SELECT id_usuario FROM usuario_auth WHERE id_auth=$1',
+            [owner.id],
+        )).rows[0].id_usuario
+        const cpf = randomUUID().replace(/\D/g, '').padEnd(11, '0').slice(0, 11)
+
+        await db.query(
+            `INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco)
+             VALUES ($1,'Gestor sem arena',$2,'Rua Teste')`,
+            [profileId, cpf],
+        )
+
+        sendEmail.mockRejectedValueOnce(new Error('SMTP indisponivel'))
+
+        const response = await app.inject({
+            method: 'DELETE',
+            url: '/api/me',
+            headers: bearer(owner.token),
+            payload: { password },
+        })
+
+        expect(response.statusCode, response.body).toBe(200)
+        expect((await db.query(
+            'SELECT 1 FROM gestor_arena WHERE id_usuario=$1',
+            [profileId],
+        )).rowCount).toBe(0)
+
+        const profile = (await db.query(
+            'SELECT id_perfil,encerrado_em FROM usuario WHERE id_usuario=$1',
+            [profileId],
+        )).rows[0]
+        expect(profile.id_perfil).toBe(3)
+        expect(profile.encerrado_em).not.toBeNull()
+    })
     it('sem serviço de e-mail configurado retorna 503 sem prometer entrega', async () => {
         const sentBefore = deliveries.length
         delete process.env.SMTP_HOST
