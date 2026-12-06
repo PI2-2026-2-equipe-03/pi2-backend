@@ -5,6 +5,7 @@ import { expireReplays, deleteStoredMedia } from "./services/replay-retention.js
 import Fastify from "fastify";
 import replayRetentionPlugin from "./plugins/replay-retention.js";
 import { passwordRecoveryController } from "./controllers/password-recovery.controller.js";
+import { accountController } from "./controllers/account.controller.js";
 import { registerErrorHandler } from "./http/errors.js";
 import { managementController } from "./controllers/management.controller.js";
 import cors from "@fastify/cors";
@@ -76,6 +77,7 @@ await app.register(async api => {
     await api.register(quadrasController);
     await api.register(managementController);
     await api.register(passwordRecoveryController);
+    await api.register(accountController);
     await api.register(camerasController);
     await api.register(sponsorsController);
     await api.register(agentController);
