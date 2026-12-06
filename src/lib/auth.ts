@@ -24,6 +24,11 @@ const trustedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
 
 const crossSiteCookies = process.env.NODE_ENV === 'production'
 
+// 30 days with a 1-day sliding window: the session survives browser close
+// when the user asked to be remembered; each use pushes the expiry forward.
+export const SESSION_EXPIRES_IN = 60 * 60 * 24 * 30
+export const SESSION_UPDATE_AGE = 60 * 60 * 24
+
 export const auth = betterAuth({
   database: authPool,
   advanced: {
@@ -39,7 +44,7 @@ export const auth = betterAuth({
     enabled: true, minPasswordLength: 8, maxPasswordLength: 128,
     password: { hash: hashPassword, verify: verifyPassword },
   },
-  session: { expiresIn: 1800, updateAge: 0, cookieCache: { enabled: false } },
+  session: { expiresIn: SESSION_EXPIRES_IN, updateAge: SESSION_UPDATE_AGE, cookieCache: { enabled: false } },
   rateLimit: {
     enabled: true, storage: 'database', window: 60, max: 100, customRules: {
       '/sign-in/email': { window: 60, max: 100 },
