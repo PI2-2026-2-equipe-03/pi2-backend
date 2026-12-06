@@ -184,32 +184,142 @@ export async function authController(app: FastifyInstance) {
         },
     }, async request => {
         const user = request.authUser!
-        const profile = await authPool.query<{ codigo: 'ADM' | 'CLI' | 'USR' }>(`SELECT p.codigo FROM usuario_auth ua
-      JOIN usuario u ON u.id_usuario=ua.id_usuario JOIN perfil p ON p.id_perfil=u.id_perfil WHERE ua.id_auth=$1`, [user.id])
-        return { data: { id: user.id, name: user.name, email: user.email, role: profile.rows[0]!.codigo } }
+
+        const result = await authPool.query<{
+            userId: string
+            managerId: string | null
+            arenaIds: string[]
+            role: 'ADM' | 'CLI' | 'USR'
+        }>(
+            `SELECT
+                u.id_usuario AS "userId",
+                ga.id_usuario AS "managerId",
+                COALESCE(
+                    array_agg(DISTINCT a.id_arena)
+                        FILTER (WHERE a.id_arena IS NOT NULL),
+                    ARRAY[]::uuid[]
+                ) AS "arenaIds",
+                p.codigo AS role
+            FROM usuario_auth ua
+            JOIN usuario u ON u.id_usuario = ua.id_usuario
+            JOIN perfil p ON p.id_perfil = u.id_perfil
+            LEFT JOIN gestor_arena ga ON ga.id_usuario = u.id_usuario
+            LEFT JOIN arena a ON a.id_gestor = ga.id_usuario
+            WHERE ua.id_auth = $1
+            GROUP BY u.id_usuario, ga.id_usuario, p.codigo`,
+            [user.id],
+        )
+
+        const profile = result.rows[0]
+
+        if (!profile) {
+            throw new HttpError(403, 'Perfil do usuário não encontrado')
+        }
+
+        const { userId, managerId, arenaIds, role } = profile
+
+        const isAdmin = role === 'ADM'
+        const hasManager = managerId !== null
+        const canManageOwnResources =
+            hasManager && (role === 'CLI' || isAdmin)
+
+        type Scope = 'none' | 'public' | 'own' | 'all'
+
+        const permission = (allowed: boolean, scope: Scope) => ({
+            allowed,
+            scope,
+        })
+
+        const noAccess = () => permission(false, 'none')
+        const publicRead = () => permission(true, 'public')
+        const ownAccess = () =>
+            canManageOwnResources
+                ? permission(true, 'own')
+                : noAccess()
+        const adminAccess = () =>
+            isAdmin ? permission(true, 'all') : noAccess()
+
+        const permissions = {
+            arenas: {
+                read: publicRead(),
+                create: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                update: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            courts: {
+                read: publicRead(),
+                create: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                update: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            cameras: {
+                read: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                create: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                update: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            sponsors: {
+                read: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                create: ownAccess(),
+                update: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            replays: {
+                read: permission(true, 'all'),
+                create: ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            management: {
+                adminMetrics: adminAccess(),
+                managerMetrics: ownAccess(),
+                listManagers: adminAccess(),
+                reviewManagerRequests: adminAccess(),
+                submitManagerRequest: permission(true, 'own'),
+                readAgentTokens: adminAccess(),
+                createAgentToken: adminAccess(),
+                deleteAgentToken: adminAccess(),
+            },
+        }
+
+        return {
+            data: {
+                id: user.id,
+                userId,
+                name: user.name,
+                email: user.email,
+                role,
+                managerId,
+                arenaIds,
+                permissions,
+            },
+        }
     })
-
-    r.post('/auth/sign-out', {
-    ...docOnly,
-    schema: {
-        tags: ['auth'],
-        summary: 'Logout',
-        security: cookie,
-        response: {
-            200: z.object({
-                success: z.boolean(),
-                url: z.string().optional(),
-                redirect: z.boolean().optional(),
-            }),
-        },
-    },
-}, (request, reply) => handleAuth(request, reply))
-
-    r.get('/auth/get-session', {
-        ...docOnly,
-        schema: {
-            tags: ['auth'], summary: 'Sessão atual', security: cookie,
-            response: { 200: z.object({ session: z.object({ id: z.string(), userId: z.string(), token: z.string(), expiresAt: z.string() }), user: authUserSchema }).nullable() },
-        },
-    }, (request, reply) => handleAuth(request, reply))
 }

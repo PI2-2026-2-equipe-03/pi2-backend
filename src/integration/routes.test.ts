@@ -144,13 +144,107 @@ describe('B3-02 — rotas com PostgreSQL real, sem mock', () => {
         const cookie = response.cookies.map(item => `${item.name}=${item.value}`).join('; ')
         expect((await app.inject({ url: '/api/manager/metrics', headers: { cookie } })).statusCode).toBe(200)
     })
-    it('informa o perfil do usuário autenticado', async () => {
-        for (const [account, role] of [[admin, 'ADM'], [manager, 'CLI'], [user, 'USR']] as const) {
-            const response = await app.inject({ url: '/api/me', headers: bearer(account.token) })
-            expect(response.statusCode, response.body).toBe(200)
-            expect(response.json().data).toMatchObject({ id: account.id, role })
-        }
+   it('retorna perfil, vínculos e permissões do usuário autenticado', async () => {
+    const adminResponse = await app.inject({
+        url: '/api/me',
+        headers: bearer(admin.token),
     })
+
+    const managerResponse = await app.inject({
+        url: '/api/me',
+        headers: bearer(manager.token),
+    })
+
+    const userResponse = await app.inject({
+        url: '/api/me',
+        headers: bearer(user.token),
+    })
+
+    expect(adminResponse.statusCode, adminResponse.body).toBe(200)
+    expect(managerResponse.statusCode, managerResponse.body).toBe(200)
+    expect(userResponse.statusCode, userResponse.body).toBe(200)
+
+    const adminData = adminResponse.json().data
+    const managerData = managerResponse.json().data
+    const userData = userResponse.json().data
+
+    // Identificação e perfil.
+    expect(adminData).toMatchObject({
+        id: admin.id,
+        role: 'ADM',
+        managerId: null,
+        arenaIds: [],
+    })
+
+    expect(managerData).toMatchObject({
+        id: manager.id,
+        role: 'CLI',
+        managerId: managerData.userId,
+        arenaIds: [arenaId],
+    })
+
+    expect(userData).toMatchObject({
+        id: user.id,
+        role: 'USR',
+        managerId: null,
+        arenaIds: [],
+    })
+
+    // Todos os perfis recebem a estrutura de permissões.
+    for (const data of [adminData, managerData, userData]) {
+        expect(data.userId).toMatch(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+        )
+
+        expect(data.permissions).toHaveProperty('arenas')
+        expect(data.permissions).toHaveProperty('courts')
+        expect(data.permissions).toHaveProperty('cameras')
+        expect(data.permissions).toHaveProperty('sponsors')
+        expect(data.permissions).toHaveProperty('replays')
+        expect(data.permissions).toHaveProperty('management')
+    }
+
+    // Administrador: acesso administrativo, sem vínculo de gestor.
+    expect(adminData.permissions.arenas.create).toEqual({
+        allowed: true,
+        scope: 'all',
+    })
+
+    expect(adminData.permissions.management.adminMetrics).toEqual({
+        allowed: true,
+        scope: 'all',
+    })
+
+    // Gestor: acesso restrito aos próprios recursos.
+    expect(managerData.permissions.arenas.create).toEqual({
+        allowed: true,
+        scope: 'own',
+    })
+
+    expect(managerData.permissions.management.managerMetrics).toEqual({
+        allowed: true,
+        scope: 'own',
+    })
+
+    // Usuário comum: sem acesso administrativo ou de gestão.
+    expect(userData.permissions.arenas.create).toEqual({
+        allowed: false,
+        scope: 'none',
+    })
+
+    expect(userData.permissions.management.adminMetrics).toEqual({
+        allowed: false,
+        scope: 'none',
+    })
+
+    // Todos os autenticados podem consultar replays disponíveis.
+    for (const data of [adminData, managerData, userData]) {
+        expect(data.permissions.replays.read).toEqual({
+            allowed: true,
+            scope: 'all',
+        })
+    }
+})
     it('protege todas as rotas privadas com 401', async () => {
         for (const [method, url] of [['GET', '/api/me'], ['GET', '/api/admin/metrics'], ['GET', '/api/manager/metrics'], ['POST', '/api/sponsors'], ['POST', '/api/replays'], ['GET', '/api/replays'], ['GET', `/api/replays/${availableId}/download`], ['DELETE', `/api/replays/${availableId}`]] as const) {
             expect((await app.inject({ method, url })).statusCode, url).toBe(401)
