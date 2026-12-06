@@ -50,6 +50,8 @@ services:
     build: { context: ., target: dev }
     container_name: repeteco-seed-dev
     depends_on: { db: { condition: service_healthy } }
+    networks:
+      - pi2-net
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       DB_SSL: "false"
