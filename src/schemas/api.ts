@@ -22,7 +22,7 @@ export const paginatedData = <T extends z.ZodType>(s: T) =>
         pagination: paginationSchema,
     })
 
-const paginationQuerySchema = z.object({
+export const paginationQuerySchema = z.object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(10),
 })
@@ -166,6 +166,21 @@ export const quadraUpdateBodySchema = z.object({
     fotoUrl: z.string().trim().max(500).nullable().optional(),
 }).strict().refine(v => Object.keys(v).length > 0, 'Informe ao menos um campo')
 
+// F7-03: logs de gravação por quadra (GET /courts/:id/recording-logs). `id` é
+// texto: chega como id::text do repositório e o front só o usa como chave.
+export const recordingLogSchema = z.object({
+    id: z.string(),
+    idCamera: id.nullable(),
+    idReplay: id.nullable(),
+    origem: z.enum(['botoeira', 'api']),
+    resultado: z.enum(['sucesso', 'falha']),
+    erroMensagem: z.string().nullable(),
+    criadoEm: z.iso.datetime(),
+})
+export const recordingLogsQuerySchema = paginationQuerySchema.extend({
+    resultado: z.enum(['sucesso', 'falha']).optional(),
+}).strict()
+
 export const authUserSchema = z.object({
     id,
     name: z.string(),
@@ -292,6 +307,13 @@ export const managerRequestListItemSchema = z.object({
     reviewedAt: z.iso.datetime().nullable(),
     reviewedBy: id.nullable(),
 })
+
+// F7-03: gestores para o seletor de cliente do cadastro de arenas (GET /managers).
+// O id é o gestor_arena.id_usuario, que o POST /arenas espera receber em clienteId.
+export const managerItemSchema = z.object({ id, name: z.string(), email: z.string() })
+export const managersQuerySchema = paginationQuerySchema.extend({
+    q: z.string().trim().max(150).optional(),
+}).strict()
 
 export const forgotPasswordBodySchema = z.object({
     email: z.email(),
