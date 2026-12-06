@@ -30,6 +30,18 @@ async function criarApp(codigo: 'ADM' | 'CLI' | 'USR') {
   return { app, query }
 }
 
+// o parametro de gestor e posicional (indice 2) na consulta de arenas. nao da para
+// usar arrayContaining: ele ignora multiplicidade, e um array cheio de null
+// satisfaz arrayContaining([null,null,null]) mesmo com o ADM escopando. tambem nao
+// serve calls[0], que e o quemSou(), com um parametro so.
+function parametrosDaConsultaDeArenas(query: { mock: { calls: unknown[][] } }) {
+  const call = query.mock.calls.find(
+    ([, params]) => Array.isArray(params) && params.length >= 3,
+  )
+  if (!call) throw new Error('consulta de arenas com filtros nao foi chamada')
+  return call[1] as unknown[]
+}
+
 describe('Listagens de gestão', () => {
   beforeEach(() => vi.clearAllMocks())
 
@@ -44,22 +56,19 @@ describe('Listagens de gestão', () => {
     const { app, query } = await criarApp('CLI')
     const response = await app.inject('/arenas/mine')
     expect(response.statusCode).toBe(200)
-    // Verifica que o filtro de gestor foi aplicado (sem acoplar à assinatura completa com paginação)
-    expect(query).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.arrayContaining([null, null, GESTOR])
-    )
+    // O que importa é o parâmetro de gestor, por posição: arrayContaining não
+    // serve aqui, porque ignora multiplicidade e um array cheio de null o satisfaz
+    expect(parametrosDaConsultaDeArenas(query)[2]).toBe(GESTOR)
   })
 
   it('ADM não filtra arenas por gestor', async () => {
     const { app, query } = await criarApp('ADM')
     const response = await app.inject('/arenas/mine')
     expect(response.statusCode).toBe(200)
-    // Verifica que não há filtro de gestor (sem acoplar à assinatura completa com paginação)
-    expect(query).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.arrayContaining([null, null, null])
-    )
+    // mesmo motivo do teste acima: a asserção é posicional, e é ela que distingue
+    // ADM de CLI. com arrayContaining([null,null,null]) este teste passava mesmo
+    // com o ADM escopando por gestor
+    expect(parametrosDaConsultaDeArenas(query)[2]).toBeNull()
   })
 
   it('/courts/mine escopa pelo usuário autenticado', async () => {
