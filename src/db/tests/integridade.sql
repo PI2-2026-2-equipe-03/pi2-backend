@@ -40,8 +40,8 @@ SELECT pg_temp.esperar_erro('UNIQUE: CPF duplicado em gestor_arena', '23505',
 $q$INSERT INTO gestor_arena (id_usuario, razao_social, cpf, endereco)
    VALUES ('20000000-0000-0000-0000-000000000001', 'X LTDA', '10000000001', 'Rua X')$q$);
 
-SELECT pg_temp.esperar_erro('NOT NULL: usuário sem senha_hash', '23502',
-$q$INSERT INTO usuario (nome, email) VALUES ('Sem senha', 'semsenha@example.com')$q$);
+SELECT pg_temp.esperar_erro('NOT NULL: usuário sem nome', '23502',
+$q$INSERT INTO usuario (email) VALUES ('semnome@example.com')$q$);
 
 SELECT pg_temp.esperar_erro('CHECK: status de replay inválido', '23514',
 $q$INSERT INTO replay (id_quadra, data_geracao, hora_geracao, status)
