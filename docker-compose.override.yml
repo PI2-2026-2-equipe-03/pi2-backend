@@ -3,7 +3,7 @@
 
 services:
   db:
-    container_name: tagravado-db-dev
+    container_name: repeteco-db-dev
     ports:
       # se a 5432 já estiver ocupada no host (Postgres local), use outra porta em POSTGRES_PORT.
       - "${POSTGRES_PORT:?defina POSTGRES_PORT no .env}:5432"
@@ -14,7 +14,7 @@ services:
   # caixa de e-mail de testes: captura todo e-mail do dev e exibe em http://localhost:8025 (HTML, texto, HTML Check).
   mailpit:
     image: axllent/mailpit:v1.34
-    container_name: tagravado-mailpit-dev
+    container_name: repeteco-mailpit-dev
     restart: unless-stopped
     environment:
       # aceita qualquer usuário/senha sem TLS: só existe em dev e escuta apenas no host local.
@@ -29,7 +29,7 @@ services:
   backend:
     build:
       target: dev
-    container_name: tagravado-backend-dev
+    container_name: repeteco-backend-dev
     depends_on:
       mailpit:
         condition: service_started
@@ -48,6 +48,7 @@ services:
       - /app/node_modules
   seed:
     build: { context: ., target: dev }
+    container_name: repeteco-seed-dev
     depends_on: { db: { condition: service_healthy } }
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}

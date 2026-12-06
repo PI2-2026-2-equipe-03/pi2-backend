@@ -9,7 +9,7 @@ name: pi2-backend
 services:
   db:
     image: postgres:16-alpine
-    container_name: tagravado-db
+    container_name: repeteco-db
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?defina POSTGRES_DB no .env}
@@ -35,7 +35,7 @@ services:
       context: .
       # stage de produção do Dockerfile multi-stage (dist compilado + deps sem dev).
       target: runner
-    container_name: tagravado-backend
+    container_name: repeteco-backend
     restart: unless-stopped
     depends_on:
       db:
