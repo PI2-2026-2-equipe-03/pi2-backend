@@ -193,12 +193,65 @@ export const authUserSchema = z.object({
 export const sessionUserSchema = authUserSchema.extend({
     role: z.enum(['USER', 'MANAGER', 'ADMIN']),
 })
+
+const permissionScopeSchema = z.enum(['none', 'public', 'own', 'all'])
+
+const permissionActionSchema = z.object({
+    allowed: z.boolean(),
+    scope: permissionScopeSchema,
+})
+
 export const currentUserSchema = z.object({
     id,
+    userId: id,
     name: z.string(),
     email: z.string(),
     role: z.enum(['ADM', 'CLI', 'USR']),
+    managerId: id.nullable(),
+    arenaIds: z.array(id),
+    permissions: z.object({
+        arenas: z.object({
+            read: permissionActionSchema,
+            create: permissionActionSchema,
+            update: permissionActionSchema,
+            delete: permissionActionSchema,
+        }),
+        courts: z.object({
+            read: permissionActionSchema,
+            create: permissionActionSchema,
+            update: permissionActionSchema,
+            delete: permissionActionSchema,
+        }),
+        cameras: z.object({
+            read: permissionActionSchema,
+            create: permissionActionSchema,
+            update: permissionActionSchema,
+            delete: permissionActionSchema,
+        }),
+        sponsors: z.object({
+            read: permissionActionSchema,
+            create: permissionActionSchema,
+            update: permissionActionSchema,
+            delete: permissionActionSchema,
+        }),
+        replays: z.object({
+            read: permissionActionSchema,
+            create: permissionActionSchema,
+            delete: permissionActionSchema,
+        }),
+        management: z.object({
+            adminMetrics: permissionActionSchema,
+            managerMetrics: permissionActionSchema,
+            listManagers: permissionActionSchema,
+            reviewManagerRequests: permissionActionSchema,
+            submitManagerRequest: permissionActionSchema,
+            readAgentTokens: permissionActionSchema,
+            createAgentToken: permissionActionSchema,
+            deleteAgentToken: permissionActionSchema,
+        }),
+    }),
 })
+
 
 export const registerBodySchema = z.object({
     name: z.string().min(2).max(150),
