@@ -15,15 +15,34 @@ import {
     data,
     managerRequestsQuerySchema,
     managerRequestListItemSchema,
+    managerItemSchema,
+    managersQuerySchema,
     arenaParamsSchema,
     agentTokenResponseSchema,
+    revokeAgentTokenResponseSchema,
+    arenaAgentTokenSchema,
+    arenasQuerySchema,
+    paginatedData,
 } from '../schemas/api.js'
-import { issueAgentToken } from '../services/agent-token.js'
+import { issueAgentToken, revokeAgentToken } from '../services/agent-token.js'
+import { notify } from '../services/notifications.js'
+import { managerApprovedEmail, managerRejectedEmail } from '../services/email-templates.js'
 
 const security: { [key: string]: string[] }[] = [
     { bearerAuth: [] },
     { cookieAuth: [] },
 ]
+
+// Identidade no banco do produto (id no espaço de ids do produto + perfil),
+// separada da sessão de auth que só garante o id_auth.
+async function quemSou(app: FastifyInstance, authId: string) {
+    const r = await app.pg.query(
+        `SELECT ua.id_usuario AS id, p.codigo FROM usuario_auth ua
+     JOIN usuario u ON u.id_usuario = ua.id_usuario
+     JOIN perfil p ON p.id_perfil = u.id_perfil WHERE ua.id_auth = $1`, [authId])
+    return r.rows[0] as { id: string; codigo: 'ADM' | 'CLI' | 'USR' }
+}
+
 
 export async function managementController(app: FastifyInstance) {
     app.get('/admin/metrics', {
@@ -60,6 +79,81 @@ export async function managementController(app: FastifyInstance) {
         const { agentId, arenaId, arenaCode, token, revokedAgents } = result.issued
         request.log.info({ agentId, arenaId, arenaCode, revokedAgents }, 'Token do agente gerado')
         return reply.code(201).header('cache-control', 'no-store').send({ agentId, arenaId, arenaCode, token, revokedAgents })
+    })
+
+    // Revoga o token ativo da arena sem gerar outro (desativa o agente; a linha fica como histórico).
+    app.delete('/arenas/:id/agent-token', {
+        ...docOnly, preHandler: [requireAuth, requireRole('ADM')],
+        schema: {
+            tags: ['arenas'], summary: 'Revogar token do agente da arena', security,
+            params: arenaParamsSchema,
+            response: { 200: revokeAgentTokenResponseSchema, 400: errorSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema },
+        },
+    }, async request => {
+        const { id } = parse(z.object({ id: uuid }), request.params)
+        const result = await revokeAgentToken(app.pg, id)
+        if (!result.ok) throw new HttpError(404, 'Arena não encontrada', 'NOT_FOUND')
+        request.log.info(result.revoked, 'Token do agente revogado')
+        return result.revoked
+    })
+
+    // Arenas com o status do token do agente, para a interface decidir entre gerar, gerar novo ou revogar.
+    app.get('/arenas/agent-tokens', {
+        ...docOnly, preHandler: [requireAuth, requireRole('ADM')],
+        schema: {
+            tags: ['arenas'], summary: 'Listar arenas com o status do token do agente', security,
+            querystring: arenasQuerySchema,
+            response: { 200: paginatedData(z.array(arenaAgentTokenSchema)), 400: errorSchema, 401: errorSchema, 403: errorSchema },
+        },
+    }, async request => {
+        const { cidade, q, page, limit } = parse(arenasQuerySchema, request.query)
+        const filters = [cidade?.trim() || null, q?.trim() || null]
+        const where = `($1::text IS NULL OR a.cidade ILIKE '%' || $1 || '%') AND ($2::text IS NULL OR a.nome ILIKE '%' || $2 || '%')`
+        const [list, count] = await Promise.all([
+            app.pg.query(`SELECT a.id_arena AS id, a.codigo_arena AS codigo, a.nome, a.cidade, ag.id_agente, ag.criado_em, ag.ultimo_contato_em
+      FROM arena a
+      LEFT JOIN LATERAL (SELECT id_agente, criado_em, ultimo_contato_em FROM agente
+        WHERE id_arena = a.id_arena AND ativo ORDER BY criado_em DESC LIMIT 1) ag ON true
+      WHERE ${where} ORDER BY a.nome, a.id_arena LIMIT $3 OFFSET $4`, [...filters, limit, (page - 1) * limit]),
+            app.pg.query(`SELECT count(*)::int AS total FROM arena a WHERE ${where}`, filters),
+        ])
+        const total = count.rows[0].total
+        return {
+            data: list.rows.map(r => ({
+                id: r.id, codigo: r.codigo, nome: r.nome, cidade: r.cidade,
+                agent: r.id_agente ? {
+                    id: r.id_agente,
+                    createdAt: new Date(r.criado_em).toISOString(),
+                    lastContactAt: r.ultimo_contato_em ? new Date(r.ultimo_contato_em).toISOString() : null,
+                } : null,
+            })),
+            pagination: { total, totalPages: Math.ceil(total / limit), currentPage: page, limit },
+        }
+    })
+
+    // Gestores de arena para o seletor de cliente do cadastro de arenas (F7-03).
+    // O id devolvido é o gestor_arena.id_usuario, que o POST /arenas espera em clienteId.
+    app.get('/managers', {
+        ...docOnly, preHandler: [requireAuth, requireRole('ADM')],
+        schema: {
+            tags: ['arenas'], summary: 'Listar gestores de arena', security,
+            querystring: managersQuerySchema,
+            response: { 200: paginatedData(z.array(managerItemSchema)), 400: errorSchema, 401: errorSchema, 403: errorSchema },
+        },
+    }, async request => {
+        const { q, page, limit } = parse(managersQuerySchema, request.query)
+        const me = await quemSou(app, request.authUser!.id)
+        if (me.codigo !== 'ADM') throw new HttpError(403, 'Apenas administradores podem listar gestores')
+        const like = q ? `%${q}%` : null
+        const where = '($1::text IS NULL OR u.nome ILIKE $1 OR u.email ILIKE $1)'
+        const [list, count] = await Promise.all([
+            app.pg.query(`SELECT ga.id_usuario::text AS id, u.nome AS name, u.email AS email
+      FROM gestor_arena ga JOIN usuario u ON u.id_usuario = ga.id_usuario
+      WHERE ${where} ORDER BY u.nome, u.email LIMIT $2 OFFSET $3`, [like, limit, (page - 1) * limit]),
+            app.pg.query(`SELECT count(*)::int AS total FROM gestor_arena ga JOIN usuario u ON u.id_usuario = ga.id_usuario WHERE ${where}`, [like]),
+        ])
+        const total = count.rows[0].total
+        return { data: list.rows, pagination: { total, totalPages: Math.ceil(total / limit), currentPage: page, limit } }
     })
 
     app.get('/manager/metrics', {
@@ -219,6 +313,11 @@ export async function managementController(app: FastifyInstance) {
                         address,
                     ],
                 )
+
+                await client.query(
+                    `UPDATE usuario SET id_perfil = 2 WHERE id_usuario = $1 AND id_perfil = 3`,
+                    [managerRequest.id_usuario],
+                )
             }
 
             const result = await client.query(
@@ -231,7 +330,17 @@ export async function managementController(app: FastifyInstance) {
                 [status, admin.rows[0].id_usuario, id],
             )
 
+            // E-mail do solicitante lido na própria transação (sem conexão extra); o aviso sai depois do COMMIT
+            // (RF-13), sem alterar a resposta se falhar. O guard "status !== PENDING → 409" garante um único
+            // aviso por solicitação, já que o SMTP não tem idempotência.
+            const recipient = (await client.query<{ email: string }>('SELECT email FROM usuario WHERE id_usuario = $1', [managerRequest.id_usuario])).rows[0]?.email
+
             await client.query('COMMIT')
+
+            if (recipient) {
+                await notify(request.log, recipient, status === 'APPROVED' ? managerApprovedEmail() : managerRejectedEmail(),
+                    { flow: 'manager-request', managerRequestId: id, status })
+            }
 
             return reply.code(200).send({
                 id: Number(result.rows[0].id),

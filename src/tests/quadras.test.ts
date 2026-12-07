@@ -47,11 +47,14 @@ describe("GET /courts", () => {
     const arenaId = "30000000-0000-0000-0000-000000000006";
 
     try {
-      await app.inject(`/courts?arenaId=${arenaId}`);
+      const response = await app.inject(`/courts?arenaId=${arenaId}`);
 
+      expect(response.statusCode).toBe(200);
+      expect(response.json().data).toHaveLength(1);
+      // Verifica que o filtro foi passado corretamente (sem acoplar à assinatura completa)
       expect(query).toHaveBeenCalledWith(
         expect.any(String),
-        [arenaId, null]
+        expect.arrayContaining([arenaId, null])
       );
     } finally {
       await app.close();
@@ -62,11 +65,15 @@ describe("GET /courts", () => {
     const { app, query } = await criarApp();
 
     try {
-      await app.inject("/courts?disponivel=false");
+      const response = await app.inject("/courts?disponivel=false");
 
+      expect(response.statusCode).toBe(200);
+      expect(response.json().data).toHaveLength(1);
+      expect(response.json().data[0].disponivel).toBe(false);
+      // Verifica que o filtro foi passado corretamente (sem acoplar à assinatura completa)
       expect(query).toHaveBeenCalledWith(
         expect.any(String),
-        [null, false]
+        expect.arrayContaining([null, false])
       );
     } finally {
       await app.close();
@@ -78,13 +85,18 @@ describe("GET /courts", () => {
     const arenaId = "30000000-0000-0000-0000-000000000006";
 
     try {
-      await app.inject(
+      const response = await app.inject(
         `/courts?arenaId=${arenaId}&disponivel=false`
       );
 
+      expect(response.statusCode).toBe(200);
+      expect(response.json().data).toHaveLength(1);
+      expect(response.json().data[0].arenaId).toBe(arenaId);
+      expect(response.json().data[0].disponivel).toBe(false);
+      // Verifica que os filtros foram passados corretamente (sem acoplar à assinatura completa)
       expect(query).toHaveBeenCalledWith(
         expect.any(String),
-        [arenaId, false]
+        expect.arrayContaining([arenaId, false])
       );
     } finally {
       await app.close();

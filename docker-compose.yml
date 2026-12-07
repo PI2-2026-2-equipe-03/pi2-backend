@@ -9,7 +9,7 @@ name: pi2-backend
 services:
   db:
     image: postgres:16-alpine
-    container_name: tagravado-db
+    container_name: repeteco-db
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?defina POSTGRES_DB no .env}
@@ -23,7 +23,7 @@ services:
       - ./src/db/init:/migrations:ro
     healthcheck:
       # $$ lê as variáveis do próprio container, já validadas acima.
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -35,7 +35,7 @@ services:
       context: .
       # stage de produção do Dockerfile multi-stage (dist compilado + deps sem dev).
       target: runner
-    container_name: tagravado-backend
+    container_name: repeteco-backend
     restart: unless-stopped
     depends_on:
       db:
@@ -67,13 +67,13 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      EMAIL_DELIVERY_URL: ${EMAIL_DELIVERY_URL:-}
-      EMAIL_DELIVERY_TOKEN: ${EMAIL_DELIVERY_TOKEN:-}
+      EMAIL_SUPPORT: ${EMAIL_SUPPORT:-}
       S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_REGION: ${S3_REGION:-}
       S3_BUCKET: ${S3_BUCKET:-}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_BACKUP_BUCKET: ${S3_BACKUP_BUCKET:-}
     # sem bind mount em produção: o container roda apenas o que foi copiado para a imagem.
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/api/health || exit 1"]

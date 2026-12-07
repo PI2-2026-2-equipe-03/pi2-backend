@@ -122,5 +122,50 @@ A pasta `docs/kt/` reúne os documentos de transferência de conhecimento do bac
 | Documento | Descrição |
 |---|---|
 | [KT — Arquitetura da Infraestrutura de Backend e APIs](docs/kt/backend-arquitetura.md) | Apresenta a arquitetura do backend, tecnologias, organização dos diretórios, configuração do ambiente, execução, testes, integrações e orientações para adicionar novas rotas. |
+## Testes
+
+```bash
+npm test                  # Testes unitários (src/tests); não precisam de banco nem de API no ar
+npm run build             # TypeScript
+TEST_DATABASE_URL=postgresql://usuario@127.0.0.1:5433/postgres npm run test:integration
+npm run test:api          # Testes de API (tests/); exigem a API no ar em API_URL (padrão http://localhost:3000/api)
+npm run db:expire         # Retenção + exclusão das mídias no R2
+```
+
+A integração requer PostgreSQL local e permissão de criação de banco. Cria e remove seu próprio banco descartável, sem mocks de banco/autenticação. O envio de e-mail é capturado com `vi.spyOn`; as operações do R2 são simuladas (`vi.spyOn`) durante os testes.
+
+Importe a [coleção Postman](docs/postman/b302.postman_collection.json) para testar as oito rotas do núcleo. A [documentação de evidências](docs/regras-de-negocio-implementadas.md#validação-reproduzível-e-evidências) explica as variáveis e a execução via Newman.
+
+## Integrações
+
+A autenticação nativa Better Auth em `/api/auth/*` permanece disponível, além de `/auth/register` e `/auth/login`. Novos cadastros exigem telefone e senha forte. Replays novos ficam pendentes até um serviço real de captura/processamento fornecer a mídia. Marca d'água e buffer de câmera dependem desse serviço.
+
+Recuperação de senha e os avisos por e-mail (boas-vindas, senha alterada e análise de gestor) exigem o serviço de e-mail configurado (`SMTP_*` e `EMAIL_FROM`, ver `.env.example`). Em dev, use o Mailpit (`docker compose up -d mailpit`).
+
+### Armazenamento de vídeos (Cloudflare R2)
+
+Os vídeos ficam num bucket R2 **privado**. O banco guarda só a chave do objeto (`replays/<arena>/<quadra>/<AAAA>/<MM>/<DD>/<replay>.mp4`), e `GET /replays`, `GET /replays/:id` e `/download` devolvem URLs temporárias.
+
+As variáveis `S3_*` estão descritas no `.env.example`. As credenciais vêm de um token de API do R2 com permissão *Object Read & Write* restrita a este bucket.
+
+Ao criar o token (R2 → *Manage API tokens*), a Cloudflare exibe uma única vez o valor do token, o *Access Key ID* e o *Secret Access Key*. A API S3 usa só os dois últimos; o valor do token serve para a API REST da Cloudflare e não é configurado aqui. Restringir o token ao bucket limita o impacto de um vazamento das credenciais.
+
+Sem as variáveis `S3_*`, as rotas de upload do agente respondem `503` e a fila de exclusão (`media_deletion_job`) fica pendente até o storage ser configurado.
+
+O bucket precisa de uma regra de CORS só se algum navegador fizer upload direto; o agente (Node) não precisa.
+
+### Agente da arena
+
+Cada arena roda o `agent-node`, que grava as câmeras e envia os clipes pelas rotas `/api/agent/*` (contrato em [contrato-api.md](docs/referencias/contrato-api.md#agente-da-arena)). O token de uma arena é exibido uma única vez (só o hash SHA-256 fica no banco). Gerar um novo token desativa os anteriores da mesma arena. Há duas formas de gerá-lo:
+
+- pelo app, com sessão de administrador: `POST /api/arenas/{id}/agent-token` (o `id` vem de `GET /api/arenas`);
+- pelo terminal:
+
+```bash
+npm run agent:token -- <id_arena>
+# com Docker: docker compose exec backend npm run agent:token -- <id_arena>
+```
+
+Para revogar sem gerar outro, use `DELETE /api/arenas/{id}/agent-token`; `GET /api/arenas/agent-tokens` mostra quais arenas têm token ativo. Em banco existente, aplique `src/db/init/013_agente.sql` uma única vez.
 
 Novos documentos de KT devem ser adicionados a este índice para manter a documentação centralizada e facilitar sua consulta.

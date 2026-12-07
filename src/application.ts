@@ -5,6 +5,7 @@ import { expireReplays, deleteStoredMedia } from "./services/replay-retention.js
 import Fastify from "fastify";
 import replayRetentionPlugin from "./plugins/replay-retention.js";
 import { passwordRecoveryController } from "./controllers/password-recovery.controller.js";
+import { accountController } from "./controllers/account.controller.js";
 import { registerErrorHandler } from "./http/errors.js";
 import { managementController } from "./controllers/management.controller.js";
 import cors from "@fastify/cors";
@@ -20,6 +21,7 @@ import { arenasController } from "./controllers/arenas.controller.js";
 import { quadrasController } from "./controllers/quadras.controller.js";
 import { sponsorsController } from "./controllers/sponsors.controller.js";
 import { agentController } from "./controllers/agent.controller.js";
+import { uploadsController } from "./controllers/uploads.controller.js";
 
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod'
 import openapiPlugin from './plugins/openapi.js'
@@ -75,9 +77,11 @@ await app.register(async api => {
     await api.register(quadrasController);
     await api.register(managementController);
     await api.register(passwordRecoveryController);
+    await api.register(accountController);
     await api.register(camerasController);
     await api.register(sponsorsController);
     await api.register(agentController);
+    await api.register(uploadsController)
 }, { prefix: '/api' })
 
 const healthHandler = async () => {

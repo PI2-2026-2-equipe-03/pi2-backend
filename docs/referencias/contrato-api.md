@@ -18,6 +18,8 @@ A tabela abaixo relaciona os endpoints definidos no contrato da API com os requi
 | POST | `/auth/forgot-password` | RF-11 | Solicitação de recuperação de senha |
 | POST | `/manager-requests` | RF-12 | Solicitação de cadastro como gestor de quadra |
 | POST | `/arenas/{id}/agent-token` | — | Geração do token do agente da arena (administrador) |
+| DELETE | `/arenas/{id}/agent-token` | — | Revogação do token do agente da arena (administrador) |
+| GET | `/arenas/agent-tokens` | — | Arenas com o status do token do agente (administrador) |
 
 Observação: o RF-08 define a exclusão automática dos vídeos após 7 dias. Como esse comportamento é executado internamente pelo sistema, ele não foi representado como um endpoint público específico neste contrato.
 
@@ -45,7 +47,7 @@ Os exemplos abaixo representam uma proposta de contrato para implementação do 
 
 ### POST /auth/register
 
-Cadastra um novo usuário no sistema.
+Cadastra um novo usuário no sistema. Após o cadastro, envia o e-mail de boas-vindas; uma falha no envio não altera a resposta.
 
 ### Entrada
 
@@ -171,6 +173,42 @@ Status: `401 Unauthorized`: sessão ausente, inválida ou expirada.
 
 Status: `403 Forbidden`: cadastro do usuário incompleto.
 
+### DELETE /me
+
+Encerra a conta do usuário autenticado. Exige uma sessão válida e a confirmação da senha atual.
+
+**Autenticação:** `Authorization: Bearer <token>`.
+
+### Entrada
+
+```json
+{
+  "password": "senha-atual"
+}
+```
+
+### Saída de sucesso
+
+Status: `200 OK`
+
+```json
+{
+  "message": "Conta encerrada com sucesso"
+}
+```
+
+### Possíveis erros
+
+- `400 Bad Request`: senha ausente ou entrada inválida.
+- `401 Unauthorized`: sessão ausente, inválida ou expirada.
+- `403 Forbidden`: senha incorreta ou perfil do usuário não encontrado.
+- `409 Conflict`: gestor ainda possui arenas vinculadas ou usuário é o último administrador.
+- `429 Too Many Requests`: conta temporariamente bloqueada por tentativas inválidas.
+
+O encerramento revoga o acesso e as sessões, remove os vínculos de perfil administrativo ou de gestor e anonimiza os dados básicos do usuário. Gestores devem remover suas arenas antes do encerramento; o último administrador não pode encerrar a própria conta.
+
+Após a conclusão da operação, a API envia `accountClosedEmail` por meio de `notify()`. Falhas no envio são registradas em log e não desfazem o encerramento.
+
 ## 3. Solicitar recuperação de senha
 
 ### POST /auth/forgot-password
@@ -197,11 +235,22 @@ Status: `200 OK`
 
 A resposta é mantida genérica para não informar publicamente se determinado e-mail existe no sistema.
 
+O e-mail traz o link `{BETTER_AUTH_URL}/reset-password?token=<token>`, válido por 10 minutos e de uso único (RN-07). O token nunca é devolvido pela API.
+
+### Possíveis erros
+
+Status: `503 Service Unavailable`
+
+- Serviço de e-mail não configurado (`SMTP_*` e `EMAIL_FROM` ausentes): `"O serviço de recuperação de senha não está configurado"`.
+- Falha no envio do e-mail: `"Não foi possível enviar o e-mail de recuperação. Tente novamente mais tarde"`. Nesse caso, o código gerado é descartado e não fica válido.
+
 ## 4. Redefinir senha
 
 ### POST /auth/reset-password
 
 Atualiza a senha do usuário a partir do token enviado no processo de recuperação.
+
+Após redefinir a senha, envia ao titular o aviso de senha alterada. O aviso só sai no caminho de sucesso, e uma falha no envio não altera a resposta.
 
 ### Entrada
 
@@ -670,6 +719,8 @@ Status: `200 OK`
 }
 ```
 
+Ao aprovar (`APPROVED`), o solicitante recebe um e-mail de confirmação, enviado depois que a aprovação é gravada. Uma falha no envio, ou o serviço de e-mail não configurado, **não** altera a resposta nem desfaz a aprovação: a falha só é registrada no log. A recusa (`REJECTED`) envia o aviso de recusa, com as mesmas regras. Como uma solicitação só pode ser analisada uma vez (`409` nas tentativas seguintes), cada análise gera no máximo um e-mail.
+
 ### Possíveis erros
 
 Status: `403 Forbidden`
@@ -698,7 +749,7 @@ Rotas usadas pelo agente local (`agent-node`) instalado em cada arena. Os dados 
 
 | Método | Rota | Faz | Respostas |
 |---|---|---|---|
-| GET | `/api/agent/arenas/{codigo}/config` | Lista as quadras disponíveis da arena com a câmera ativa (`identificador` = canal do DVR). A arena é identificada pelo código `ARENA-XXXX` | `200`, `400`, `403` |
+| GET | `/api/agent/arenas/{codigo}/config` | Lista as quadras disponíveis da arena com a câmera ativa (`identificador` = canal do DVR) e os patrocinadores de cada quadra. A arena é identificada pelo código `ARENA-XXXX` | `200`, `400`, `403` |
 | POST | `/api/agent/replays` | Cria o replay `pendente` com o horário do clique | `201` criado; `200` reenvio do mesmo clique; `400`; `403`; `404` quadra não encontrada; `422` quadra indisponível, intervalo de 10 s ou `pressed_at` fora da janela |
 | POST | `/api/agent/replays/{id}/upload-urls` | Gera URLs `PUT` pré-assinadas para o vídeo e a miniatura | `200`; `409` se não estiver `pendente` ou se expirou; `503` sem storage configurado |
 | POST | `/api/agent/replays/{id}/complete` | Confere o vídeo no R2, marca `disponivel` e grava metadados e log de gravação | `200` (idempotente); `409` vídeo ainda não chegou; `503` sem storage |
@@ -722,6 +773,41 @@ Sem corpo na entrada. Saída (`201`, com `Cache-Control: no-store`):
 
 O `token` aparece só nesta resposta e deve ir para `agent_token` no `config.json` do agente. O `arenaCode` é o código legível da arena (`ARENA-XXXX`), que identifica a arena no agente. Erros: `400` com `id` inválido, `401` sem sessão, `403` com perfil diferente de administrador e `404` com arena inexistente.
 
+### DELETE /arenas/{id}/agent-token
+
+Rota do app (sessão de **administrador**). Revoga o token da arena sem gerar outro: os agentes ativos dela são desativados (`ativo = false`), não apagados, para manter o histórico. Quem usava o token passa a receber `401`.
+
+Sem corpo na entrada. Saída (`200`):
+
+```json
+{
+  "arenaId": "UUID",
+  "arenaCode": "ARENA-7K3P",
+  "revokedAgents": 1
+}
+```
+
+É idempotente: arena sem token ativo responde `200` com `revokedAgents: 0`. Erros: `400` com `id` inválido, `401` sem sessão, `403` com perfil diferente de administrador e `404` com arena inexistente.
+
+### GET /arenas/agent-tokens
+
+Rota do app (sessão de **administrador**). Lista as arenas com o status do token do agente, para a interface decidir entre "gerar token" (`agent: null`) e "gerar novo" / "revogar". Aceita os mesmos filtros e a mesma paginação de `GET /arenas` (`cidade`, `q`, `page`, `limit`).
+
+```json
+{
+  "data": [
+    {
+      "id": "UUID", "codigo": "ARENA-7K3P", "nome": "Arena Exemplo", "cidade": "Fortaleza",
+      "agent": { "id": "UUID", "createdAt": "2026-12-01T12:00:00.000Z", "lastContactAt": "2026-12-01T12:05:00.000Z" }
+    },
+    { "id": "UUID", "codigo": "ARENA-9QW2", "nome": "Arena Sem Agente", "cidade": "Fortaleza", "agent": null }
+  ],
+  "pagination": { "total": 2, "totalPages": 1, "currentPage": 1, "limit": 10 }
+}
+```
+
+`agent.lastContactAt` é a última chamada autenticada do agente (`null` se ele nunca se conectou). O token em si nunca é devolvido; ele só aparece na geração. Erros: `400` com filtro inválido, `401` sem sessão e `403` com perfil diferente de administrador.
+
 ### GET /api/agent/arenas/{codigo}/config
 
 O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`, `1` e `I`), o mesmo `arenaCode` devolvido na geração do token. O UUID não é aceito. Formato inválido retorna `400`. Código de outra arena ou inexistente retorna `403`.
@@ -730,11 +816,16 @@ O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`
 {
   "arena": { "id_arena": "UUID", "codigo_arena": "ARENA-7K3P", "nome": "Arena Exemplo" },
   "quadras": [
-    { "id_quadra": "UUID", "nome": "Quadra 1", "camera": { "id_camera": "UUID", "identificador": "1" } },
-    { "id_quadra": "UUID", "nome": "Quadra 2", "camera": null }
+    {
+      "id_quadra": "UUID", "nome": "Quadra 1", "camera": { "id_camera": "UUID", "identificador": "1" },
+      "patrocinadores": [{ "id_patrocinador": "UUID", "nome": "Patrocinador X", "foto_url": "https://...", "duracao": 10 }]
+    },
+    { "id_quadra": "UUID", "nome": "Quadra 2", "camera": null, "patrocinadores": [] }
   ]
 }
 ```
+
+`patrocinadores` lista os patrocinadores vinculados à quadra, ordenados por nome, para o agente aplicar os logos como marca d'água no replay. Quadra sem patrocinador devolve `[]`, e patrocinador sem logo vem com `foto_url: null`. `duracao` é o tempo, em segundos (1 a 30), que a logo fica visível no replay.
 
 ### POST /api/agent/replays
 

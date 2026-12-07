@@ -40,8 +40,8 @@ SELECT pg_temp.esperar_erro('UNIQUE: CPF duplicado em gestor_arena', '23505',
 $q$INSERT INTO gestor_arena (id_usuario, razao_social, cpf, endereco)
    VALUES ('20000000-0000-0000-0000-000000000001', 'X LTDA', '10000000001', 'Rua X')$q$);
 
-SELECT pg_temp.esperar_erro('NOT NULL: usuário sem senha_hash', '23502',
-$q$INSERT INTO usuario (nome, email) VALUES ('Sem senha', 'semsenha@example.com')$q$);
+SELECT pg_temp.esperar_erro('NOT NULL: usuário sem nome', '23502',
+$q$INSERT INTO usuario (email) VALUES ('semnome@example.com')$q$);
 
 SELECT pg_temp.esperar_erro('CHECK: status de replay inválido', '23514',
 $q$INSERT INTO replay (id_quadra, data_geracao, hora_geracao, status)
@@ -51,9 +51,6 @@ SELECT pg_temp.esperar_erro('CHECK: CPF com formato inválido', '23514',
 $q$INSERT INTO gestor_arena (id_usuario, razao_social, cpf, endereco)
    VALUES ('20000000-0000-0000-0000-000000000002', 'X LTDA', 'abc', 'Rua X')$q$);
 
-SELECT pg_temp.esperar_erro('CHECK: tentativas_login negativa', '23514',
-$q$UPDATE usuario SET tentativas_login = -1 WHERE email = 'carlos.mendes@example.com'$q$);
-
 SELECT pg_temp.esperar_erro('CHECK: duração de patrocinador <= 0', '23514',
 $q$INSERT INTO patrocinador (id_gestor, nome, duracao, valor)
    VALUES ('10000000-0000-0000-0000-000000000001', 'Novo', 0, 100)$q$);
@@ -61,5 +58,24 @@ $q$INSERT INTO patrocinador (id_gestor, nome, duracao, valor)
 SELECT pg_temp.esperar_erro('UNIQUE: e-mail duplicado com caixa diferente', '23505',
 $q$INSERT INTO usuario (nome, email, senha_hash)
    VALUES ('Duplicado', 'Carlos.Mendes@example.com', 'hash')$q$);
+
+SELECT pg_temp.esperar_erro('UNIQUE: telefone duplicado normalizado', '23505',
+$q$INSERT INTO usuario (nome, email, telefone) VALUES ('Tel', 'tel@example.com', '(91) 99999-0001')$q$);
+
+SELECT pg_temp.esperar_erro('CHECK: replay com duração diferente de 30s', '23514',
+$q$INSERT INTO replay (id_quadra, data_geracao, hora_geracao, duracao_segundos)
+   VALUES ('40000000-0000-0000-0000-000000000001', CURRENT_DATE, '10:00', 60)$q$);
+
+SELECT pg_temp.esperar_erro('CHECK: motivo de auditoria curto', '23514',
+$q$INSERT INTO replay_auditoria (id_replay, id_auth, motivo)
+   VALUES ('60000000-0000-0000-0000-000000000001', gen_random_uuid(), 'ab')$q$);
+
+SELECT pg_temp.esperar_erro('CHECK: código de arena inválido', '23514',
+$q$UPDATE arena SET codigo_arena = 'ARENA-0O1I' WHERE id_arena = '30000000-0000-0000-0000-000000000001'$q$);
+
+SELECT pg_temp.esperar_erro('UNIQUE: duas solicitações pendentes do mesmo usuário', '23505',
+$q$INSERT INTO manager_request (id_usuario,cpf,razao_social,quantidade_quadra,logradouro,bairro,cep,cidade,estado)
+   SELECT '20000000-0000-0000-0000-000000000002','52998224725','X',1,'R','B','60000000','C','CE'
+   FROM generate_series(1,2)$q$);
    
 ROLLBACK;

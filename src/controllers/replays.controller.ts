@@ -9,7 +9,7 @@ import {
     data, paginatedData, errorSchema, messageSchema, replayCreateBodySchema, replayDeleteBodySchema, replayDetailSchema,
     replayDownloadSchema, replayFiltersSchema, replayListItemSchema, replaySchema,
 } from '../schemas/api.js'
-import { createReplay, REPLAY_FIELDS as fields, REPLAY_INTERVAL_SECONDS } from '../services/replay-creation.js'
+import { createReplay, REPLAY_FIELDS as fields, REPLAY_INTERVAL_SECONDS, REPLAY_RECORDED_AT } from '../services/replay-creation.js'
 import { toMediaUrl } from '../services/storage.js'
 
 const createSchema = z.object({ courtId: uuid }).strict()
@@ -37,8 +37,8 @@ export async function replaysController(app: FastifyInstance) {
         })
         if (!result.ok) {
             switch (result.reason) {
-                case 'court_not_found': throw new HttpError(404, 'Quadra não encontrada')
-                case 'forbidden': throw new HttpError(403, 'Você não tem permissão para gerenciar esta quadra')
+                case 'court_not_found': throw new HttpError(404, 'Quadra não encontrada', 'NOT_FOUND')
+                case 'forbidden': throw new HttpError(403, 'Você não tem permissão para gerenciar esta quadra', 'FORBIDDEN')
                 case 'court_unavailable': throw new HttpError(422, 'Quadra indisponível para gerar replay')
                 case 'min_interval': throw new HttpError(409, `Aguarde ${REPLAY_INTERVAL_SECONDS} segundos entre solicitações de replay`)
             }
@@ -81,6 +81,7 @@ export async function replaysController(app: FastifyInstance) {
 
         const result = await app.pg.query(`
             SELECT ${fields},
+                ${REPLAY_RECORDED_AT} AS "recordedAt",
                 q.nome AS "courtName",
                 a.nome AS "arenaName",
                 a.cidade AS city,
@@ -110,8 +111,9 @@ export async function replaysController(app: FastifyInstance) {
         }
 
         const rows = await Promise.all(
-            result.rows.map(async ({ total: _total, ...row }) => ({
+            result.rows.map(async ({ total: _total, recordedAt, ...row }) => ({
                 ...row,
+                recordedAt: new Date(recordedAt).toISOString(),
                 downloadUrl: await toMediaUrl(row.downloadUrl),
             }))
         )
@@ -150,7 +152,7 @@ export async function replaysController(app: FastifyInstance) {
                 q.id_quadra AS "courtId",
                 q.nome AS "courtName",
                 a.cidade AS city,
-                (r.data_geracao + r.hora_geracao) AT TIME ZONE 'America/Fortaleza' AS "recordedAt",
+                ${REPLAY_RECORDED_AT} AS "recordedAt",
                 r.duracao_segundos AS duration,
                 r.arquivo_url AS "videoUrl",
                 r.expira_em AS "expiresAt"
@@ -164,7 +166,7 @@ export async function replaysController(app: FastifyInstance) {
         `, [id])
 
         if (!result.rowCount) {
-            throw new HttpError(404, 'Replay não encontrado ou expirado')
+            throw new HttpError(404, 'Replay não encontrado ou expirado', 'NOT_FOUND')
         }
 
         const replay = result.rows[0]
@@ -195,7 +197,7 @@ export async function replaysController(app: FastifyInstance) {
         const { id } = parse(replayParams, request.params)
         const result = await app.pg.query(`SELECT id_replay AS id, arquivo_url AS "downloadUrl", status
       FROM replay WHERE id_replay=$1 AND status <> 'excluido' AND expira_em > now()`, [id])
-        if (!result.rowCount) throw new HttpError(404, 'Replay não encontrado ou expirado')
+        if (!result.rowCount) throw new HttpError(404, 'Replay não encontrado ou expirado', 'NOT_FOUND')
         const replay = result.rows[0]
         if (replay.status !== 'disponivel' || !replay.downloadUrl) throw new HttpError(422, 'Replay ainda não está disponível para download')
         const fileName = `replay-${id}.mp4`
@@ -224,8 +226,8 @@ export async function replaysController(app: FastifyInstance) {
         FROM replay r JOIN quadra q ON q.id_quadra=r.id_quadra JOIN arena a ON a.id_arena=q.id_arena
         WHERE r.id_replay=$1 FOR UPDATE OF r`, [id, request.authUser!.id])
             const replay = result.rows[0]
-            if (!replay || replay.status === 'excluido' || new Date(replay.expira_em) <= new Date()) throw new HttpError(404, 'Replay não encontrado ou expirado')
-            if (!replay.owner && !replay.admin) throw new HttpError(403, 'Apenas o proprietário da quadra ou um administrador pode excluir o replay')
+            if (!replay || replay.status === 'excluido' || new Date(replay.expira_em) <= new Date()) throw new HttpError(404, 'Replay não encontrado ou expirado', 'NOT_FOUND')
+            if (!replay.owner && !replay.admin) throw new HttpError(403, 'Apenas o proprietário da quadra ou um administrador pode excluir o replay', 'FORBIDDEN')
             await client.query(`INSERT INTO media_deletion_job(id_replay,arquivo_url,motivo) SELECT id_replay,arquivo_url,$2 FROM replay WHERE id_replay=$1 AND arquivo_url IS NOT NULL ON CONFLICT(id_replay) DO NOTHING`, [id, reason])
             await client.query(`UPDATE replay SET status='excluido', arquivo_url=NULL WHERE id_replay=$1`, [id])
             await client.query(`INSERT INTO replay_auditoria(id_replay,id_auth,motivo) VALUES($1,$2,$3)`, [id, request.authUser!.id, reason])

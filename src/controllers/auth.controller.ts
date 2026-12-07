@@ -1,10 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { fromNodeHeaders } from 'better-auth/node'
 import { z } from 'zod'
-import { auth, authPool, authLockPool } from '../lib/auth.js'
+import { auth, authPool, authLockPool, SESSION_EXPIRES_IN } from '../lib/auth.js'
 import { HttpError, parse, phone, strongPassword } from '../http/errors.js'
 import { registrarFalha, limparTentativas } from '../services/account-lockout.js'
 import { requireAuth } from '../middlewares/require-auth.js'
+import { notify } from '../services/notifications.js'
+import { passwordChangedEmail, welcomeEmail } from '../services/email-templates.js'
 import type { ZodTypeProvider } from 'fastify-type-provider-zod'
 import {
     data, errorSchema, authUserSchema, currentUserSchema, registerBodySchema, loginBodySchema,
@@ -25,6 +27,10 @@ const login = z.object({
 
 async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, path?: string) {
     const pathname = path ?? new URL(request.url, 'http://localhost').pathname
+
+    if (pathname === '/api/auth/delete-user') {
+        throw new HttpError(404, 'Use DELETE /api/me para encerrar sua conta')
+    }
 
     if (pathname === '/api/auth/request-password-reset' || pathname.startsWith('/api/auth/reset-password') || pathname === '/api/auth/forget-password') {
         throw new HttpError(404, 'Use /auth/forgot-password e /auth/reset-password para recuperação de senha')
@@ -47,10 +53,10 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
         const existing = await authPool.query(`SELECT 1 FROM usuario WHERE lower(email)=$1 OR regexp_replace(telefone,'[^0-9]','','g')=$2`, [data.email, data.phone])
         if (existing.rowCount) throw new HttpError(409, 'E-mail ou telefone já vinculado a uma conta')
         const { confirmPassword, ...payload } = data
-        body = { ...payload, rememberMe: true }
+        body = payload
     }
 
-    if (isLogin) body = { ...parse(login, body), rememberMe: true }
+    if (isLogin) body = parse(login, body)
 
     const headers = fromNodeHeaders(request.headers)
 
@@ -76,7 +82,9 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
         const client = await authLockPool.connect()
         try {
             await client.query('BEGIN')
-            await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [email + ':' + request.ip])
+            for (const key of ['login-email:' + email, email + ':' + request.ip]) {
+                await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [key])
+            }
             const blocked = await client.query(`SELECT 1 FROM auth_login_attempt WHERE email=$1 AND ip=$2 AND bloqueado_ate > now()`, [email, request.ip])
             if (blocked.rowCount) throw new HttpError(429, 'Conta temporariamente bloqueada por 15 minutos')
             result = await execute()
@@ -106,10 +114,17 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
         return reply.code(status).send({ error: { code: payload?.code ?? 'AUTH_ERROR', message: status === 401 ? 'E-mail ou senha inválidos' : status === 409 ? 'E-mail ou telefone já vinculado a uma conta' : status === 429 ? 'Limite de solicitações atingido. Tente novamente mais tarde' : status >= 500 ? 'Não foi possível concluir a autenticação' : payload?.message ?? 'Não foi possível autenticar' } })
     }
 
+    // Avisos depois da operação concluída no Better Auth; falha no envio não altera a resposta.
+    const userEmail: string | undefined = payload?.user?.email
+    if (userEmail && isSignup) await notify(request.log, userEmail, welcomeEmail(), { flow: 'sign-up' })
+    if (userEmail && request.method === 'POST' && pathname === '/api/auth/change-password') {
+        await notify(request.log, userEmail, passwordChangedEmail(), { flow: 'change-password' })
+    }
+
     if (isLogin && path) {
         const role = await authPool.query(`SELECT CASE WHEN ad.id_usuario IS NOT NULL THEN 'ADMIN' WHEN ga.id_usuario IS NOT NULL THEN 'MANAGER' ELSE 'USER' END AS role
       FROM usuario_auth ua LEFT JOIN administrador ad ON ad.id_usuario=ua.id_usuario LEFT JOIN gestor_arena ga ON ga.id_usuario=ua.id_usuario WHERE ua.id_auth=$1`, [payload.user.id])
-        return reply.code(200).send({ token: payload.token, expiresIn: 1800, user: { ...payload.user, role: role.rows[0]?.role ?? 'USER' } })
+        return reply.code(200).send({ token: payload.token, expiresIn: SESSION_EXPIRES_IN, user: { ...payload.user, role: role.rows[0]?.role ?? 'USER' } })
     }
 
     if (isSignup && path) return reply.code(201).send({ ...payload.user, role: 'USER' })
@@ -119,6 +134,10 @@ async function handleAuthUnlocked(request: FastifyRequest, reply: FastifyReply, 
 
 export async function handleAuth(request: FastifyRequest, reply: FastifyReply, path?: string) {
     const pathname = path ?? new URL(request.url, 'http://localhost').pathname
+
+    if (pathname === '/api/auth/delete-user') {
+        throw new HttpError(404, 'Use DELETE /api/me para encerrar sua conta')
+    }
 
     if (request.method !== 'POST' || pathname !== '/api/auth/sign-up/email') return handleAuthUnlocked(request, reply, path)
 
@@ -175,32 +194,142 @@ export async function authController(app: FastifyInstance) {
         },
     }, async request => {
         const user = request.authUser!
-        const profile = await authPool.query<{ codigo: 'ADM' | 'CLI' | 'USR' }>(`SELECT p.codigo FROM usuario_auth ua
-      JOIN usuario u ON u.id_usuario=ua.id_usuario JOIN perfil p ON p.id_perfil=u.id_perfil WHERE ua.id_auth=$1`, [user.id])
-        return { data: { id: user.id, name: user.name, email: user.email, role: profile.rows[0]!.codigo } }
+
+        const result = await authPool.query<{
+            userId: string
+            managerId: string | null
+            arenaIds: string[]
+            role: 'ADM' | 'CLI' | 'USR'
+        }>(
+            `SELECT
+                u.id_usuario AS "userId",
+                ga.id_usuario AS "managerId",
+                COALESCE(
+                    array_agg(DISTINCT a.id_arena)
+                        FILTER (WHERE a.id_arena IS NOT NULL),
+                    ARRAY[]::uuid[]
+                ) AS "arenaIds",
+                p.codigo AS role
+            FROM usuario_auth ua
+            JOIN usuario u ON u.id_usuario = ua.id_usuario
+            JOIN perfil p ON p.id_perfil = u.id_perfil
+            LEFT JOIN gestor_arena ga ON ga.id_usuario = u.id_usuario
+            LEFT JOIN arena a ON a.id_gestor = ga.id_usuario
+            WHERE ua.id_auth = $1
+            GROUP BY u.id_usuario, ga.id_usuario, p.codigo`,
+            [user.id],
+        )
+
+        const profile = result.rows[0]
+
+        if (!profile) {
+            throw new HttpError(403, 'Perfil do usuário não encontrado')
+        }
+
+        const { userId, managerId, arenaIds, role } = profile
+
+        const isAdmin = role === 'ADM'
+        const hasManager = managerId !== null
+        const canManageOwnResources =
+            hasManager && (role === 'CLI' || isAdmin)
+
+        type Scope = 'none' | 'public' | 'own' | 'all'
+
+        const permission = (allowed: boolean, scope: Scope) => ({
+            allowed,
+            scope,
+        })
+
+        const noAccess = () => permission(false, 'none')
+        const publicRead = () => permission(true, 'public')
+        const ownAccess = () =>
+            canManageOwnResources
+                ? permission(true, 'own')
+                : noAccess()
+        const adminAccess = () =>
+            isAdmin ? permission(true, 'all') : noAccess()
+
+        const permissions = {
+            arenas: {
+                read: publicRead(),
+                create: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                update: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            courts: {
+                read: publicRead(),
+                create: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                update: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            cameras: {
+                read: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                create: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                update: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            sponsors: {
+                read: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                create: ownAccess(),
+                update: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            replays: {
+                read: permission(true, 'all'),
+                create: ownAccess(),
+                delete: adminAccess().allowed
+                    ? adminAccess()
+                    : ownAccess(),
+            },
+            management: {
+                adminMetrics: adminAccess(),
+                managerMetrics: ownAccess(),
+                listManagers: adminAccess(),
+                reviewManagerRequests: adminAccess(),
+                submitManagerRequest: permission(true, 'own'),
+                readAgentTokens: adminAccess(),
+                createAgentToken: adminAccess(),
+                deleteAgentToken: adminAccess(),
+            },
+        }
+
+        return {
+            data: {
+                id: user.id,
+                userId,
+                name: user.name,
+                email: user.email,
+                role,
+                managerId,
+                arenaIds,
+                permissions,
+            },
+        }
     })
-
-    r.post('/auth/sign-out', {
-    ...docOnly,
-    schema: {
-        tags: ['auth'],
-        summary: 'Logout',
-        security: cookie,
-        response: {
-            200: z.object({
-                success: z.boolean(),
-                url: z.string().optional(),
-                redirect: z.boolean().optional(),
-            }),
-        },
-    },
-}, (request, reply) => handleAuth(request, reply))
-
-    r.get('/auth/get-session', {
-        ...docOnly,
-        schema: {
-            tags: ['auth'], summary: 'Sessão atual', security: cookie,
-            response: { 200: z.object({ session: z.object({ id: z.string(), userId: z.string(), token: z.string(), expiresAt: z.string() }), user: authUserSchema }).nullable() },
-        },
-    }, (request, reply) => handleAuth(request, reply))
 }
