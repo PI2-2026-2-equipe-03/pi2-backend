@@ -1,55 +1,127 @@
-# pi2-backend — TaGravado
+# Repeteco — Backend
 
-API REST para replays de quadras esportivas. Stack atual: Fastify 5, TypeScript, PostgreSQL (`pg`), Better Auth e Zod. O frontend está em [pi2-frontend](https://github.com/PI2-2026-2-equipe-03/pi2-frontend).
+API REST do sistema **Repeteco**, responsável pelas funcionalidades do backend da aplicação, incluindo gerenciamento de arenas, quadras, câmeras e replays.
 
-## Desenvolvimento
+O backend disponibiliza endpoints HTTP sob o prefixo `/api`, utiliza PostgreSQL para persistência de dados e integra serviços de autenticação, armazenamento de mídias e comunicação com os agentes instalados nas arenas.
 
-Requisitos: Node.js 22+ e PostgreSQL 16+. O backend atual usa PostgreSQL; não há fluxo SQLite/Prisma.
+## 1. Visão Geral do Sistema
 
-### Variáveis de ambiente
+A aplicação foi desenvolvida em TypeScript e utiliza o Fastify para disponibilizar sua API REST.
 
-Copie `.env.example` para `.env` e preencha `BETTER_AUTH_SECRET`. O [`.env.example`](.env.example) é a **referência única**: cada variável indica se é obrigatória, o valor sugerido e em que ambiente é usada (compose, execução nativa ou deploy no Render).
+Principais responsabilidades:
 
-Como o `.env` é usado em cada ambiente:
+- Disponibilizar endpoints para as funcionalidades do sistema.
+- Gerenciar usuários, autenticação e sessões.
+- Administrar arenas, quadras, câmeras e patrocinadores.
+- Gerenciar registros e operações relacionadas aos replays.
+- Integrar-se aos agentes responsáveis pela captura e envio de vídeos.
+- Persistir dados no PostgreSQL e utilizar armazenamento compatível com S3 para as mídias.
 
-| Ambiente | Origem das variáveis |
+O servidor é iniciado por `src/server.ts`, enquanto `src/application.ts` concentra a configuração da aplicação, o registro de plugins e as rotas.
+
+O endpoint `GET /api/health` permite verificar a disponibilidade da API.
+
+Para conhecer os procedimentos de instalação, configuração, execução, testes e integrações, consulte o [documento de arquitetura e infraestrutura do backend](docs/kt/backend-arquitetura.md).
+
+## 2. Tecnologias e Versões
+
+As principais tecnologias utilizadas no projeto são:
+
+| Tecnologia | Versão declarada ou utilizada | Finalidade |
+|---|---:|---|
+| Node.js | 22 | Ambiente de execução |
+| TypeScript | `^7.0.2` | Linguagem de desenvolvimento |
+| Fastify | `^5.12.5` | Framework HTTP da API |
+| PostgreSQL | 16 | Banco de dados relacional |
+| `pg` | `^8.23.1` | Conexão com PostgreSQL |
+| Zod | `^4.6.5` | Validação de dados e schemas |
+| Better Auth | `^1.7.7` | Autenticação e gerenciamento de sessões |
+| Vitest | `^5.0.4` | Testes automatizados |
+| tsx | `^4.23.15` | Execução de TypeScript em desenvolvimento |
+| AWS SDK S3 | `^3.1172.0` | Integração com armazenamento compatível com S3 |
+| Nodemailer | `^10.6.1` | Envio de e-mails por SMTP |
+| Docker | — | Contêineres da aplicação |
+| Docker Compose | — | Orquestração dos serviços |
+
+As versões com `^` representam as faixas declaradas no `package.json`. As versões das imagens de Node.js e PostgreSQL são definidas no `Dockerfile` e no `docker-compose.yml`.
+
+## 3. Estrutura de Diretórios
+
+A estrutura principal do repositório está organizada da seguinte forma:
+
+```text
+pi2-backend/
+├── docs/
+│   ├── evidencias/
+│   ├── kt/
+│   │   └── backend-arquitetura.md
+│   ├── postman/
+│   ├── referencias/
+│   ├── plano-integracao-agente.md
+│   ├── regras-de-negocio-implementadas.md
+│   └── rotina-backup-restore.md
+│
+├── scripts/
+│   └── Scripts auxiliares de backup e restauração
+│
+├── src/
+│   ├── controllers/
+│   ├── db/
+│   ├── http/
+│   ├── integration/
+│   ├── lib/
+│   ├── middlewares/
+│   ├── plugins/
+│   ├── repositories/
+│   ├── schemas/
+│   ├── scripts/
+│   ├── services/
+│   ├── tests/
+│   ├── application.ts
+│   └── server.ts
+│
+├── tests/
+│   └── Testes de API
+│
+├── .env.example
+├── Dockerfile
+├── docker-compose.yml
+├── docker-compose.override.yml
+├── package.json
+├── package-lock.json
+└── tsconfig.json
+```
+
+### Responsabilidades dos principais diretórios
+
+| Diretório ou arquivo | Responsabilidade |
 |---|---|
-| Dev no Docker (`docker compose up`) | `environment` do `docker-compose.yml`. O `.env` só alimenta a interpolação do compose, que falha se faltar uma obrigatória, e não é carregado dentro do container. |
-| Dev fora do Docker (`npm run dev`) | `.env`, carregado pelo script. |
-| Produção (stage `runner`, Render) | Plataforma ou `environment`. O `.env` não entra na imagem (`.dockerignore`) e não é carregado. |
+| `docs/` | Documentação técnica, evidências, referências e materiais de apoio |
+| `docs/kt/` | Documentos de transferência de conhecimento (Knowledge Transfer) |
+| `scripts/` | Scripts auxiliares para operações de manutenção |
+| `src/controllers/` | Endpoints e processamento das requisições HTTP |
+| `src/db/` | Inicialização, migrações SQL, seeds e recursos de banco de dados |
+| `src/http/` | Tratamento de erros e utilitários HTTP |
+| `src/integration/` | Testes de integração |
+| `src/lib/` | Funcionalidades e configurações compartilhadas |
+| `src/middlewares/` | Autenticação, autorização e validações intermediárias |
+| `src/plugins/` | Plugins e integrações registrados no Fastify |
+| `src/repositories/` | Operações de persistência e acesso a dados |
+| `src/schemas/` | Schemas de validação e documentação |
+| `src/scripts/` | Scripts executados pela aplicação |
+| `src/services/` | Regras de negócio e funcionalidades reutilizáveis |
+| `src/tests/` | Testes unitários |
+| `tests/` | Testes de API |
+| `src/application.ts` | Configuração da aplicação e registro de rotas |
+| `src/server.ts` | Inicialização do servidor |
 
-```bash
-npm ci
-# No banco vazio, aplique os arquivos src/db/init/*.sql na ordem numérica
-# e, se quiser dados sintéticos, src/db/seed/*.sql em seguida.
-# Ou use Docker Compose, que inicializa o volume novo automaticamente:
-docker compose up --build
-```
+## 4. Índice de Documentos de KT
 
-`src/db/init/` contém só migrações (todos os ambientes); `src/db/seed/` contém dados sintéticos, aplicados apenas em desenvolvimento e nos testes de integração.
+A pasta `docs/kt/` reúne os documentos de transferência de conhecimento do backend. Esses materiais apoiam a compreensão da arquitetura, a manutenção do código e a continuidade do desenvolvimento.
 
-### Docker: desenvolvimento x produção
-
-Um único `Dockerfile` multi-stage (`dev` e `runner`) atende os dois ambientes:
-
-- **Desenvolvimento:** `docker compose up --build` carrega `docker-compose.yml` + `docker-compose.override.yml` (stage `dev`, hot reload com bind mount, porta do Postgres publicada e seed aplicado).
-- **Produção:** `docker compose -f docker-compose.yml up -d --build` ignora o override (stage `runner`, sem bind mount, banco sem porta publicada e sem seed).
-
-Se faltar uma variável obrigatória no `.env`, o `docker compose up` falha antes de subir os containers. As migrações e o seed só rodam quando o volume do banco está vazio; para reinicializá-lo, `docker compose down -v` apaga o volume e **todos os dados**.
-
-Sem Docker para o backend, usando o banco do compose (publicado em `POSTGRES_PORT`):
-
-```bash
-docker compose up -d db
-npm run dev   # watch mode; carrega o .env
-```
-
-`docker compose up -d db` sobe só o Postgres, com migrações e seed num volume novo. Mesmo assim, o compose valida o arquivo inteiro, então as obrigatórias do backend também precisam estar no `.env`. A rede interna do backend é criada automaticamente pelo Docker Compose. Com um Postgres local, aponte o `DATABASE_URL` para ele e aplique as migrações de `src/db/init/` manualmente.
-
-`npm start` não carrega o `.env`: usa só as variáveis do ambiente, como no Render. Health check: `GET /api/health`.
-
-Em volume/banco existente, aplique as novas migrações uma única vez. Consulte a [documentação B3-02](docs/regras-de-negocio-implementadas.md) para comandos, oito rotas, payloads, regras, códigos HTTP e limites das integrações de vídeo/e-mail.
-
+| Documento | Descrição |
+|---|---|
+| [KT — Arquitetura da Infraestrutura de Backend e APIs](docs/kt/backend-arquitetura.md) | Apresenta a arquitetura do backend, tecnologias, organização dos diretórios, configuração do ambiente, execução, testes, integrações e orientações para adicionar novas rotas. |
 ## Testes
 
 ```bash
@@ -96,4 +168,4 @@ npm run agent:token -- <id_arena>
 
 Para revogar sem gerar outro, use `DELETE /api/arenas/{id}/agent-token`; `GET /api/arenas/agent-tokens` mostra quais arenas têm token ativo. Em banco existente, aplique `src/db/init/013_agente.sql` uma única vez.
 
-Cada arena tem também um código legível (`codigo_arena`, no formato `ARENA-XXXX`), gerado pelo banco no cadastro e exibido junto com o token. Ele **apenas identifica** a arena na integração com o agente: quem autentica é o token. O alfabeto tem 32 caracteres (`A-Z` e `2-9`, sem os ambíguos `0`, `O`, `1` e `I`), o que dá 32⁴ = 1.048.576 combinações. O `id_arena` (UUID) continua sendo a chave das junções. Em banco existente, aplique `src/db/init/014_codigo_arena.sql` uma única vez; a migração gera os códigos das arenas já cadastradas.
+Novos documentos de KT devem ser adicionados a este índice para manter a documentação centralizada e facilitar sua consulta.
