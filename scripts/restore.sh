@@ -16,7 +16,7 @@ if [[ ! -s "$FILE" ]]; then
   exit 1
 fi
 
-if [[ "$CONTAINER" == "tagravado-db" ]]; then
+if [[ "$CONTAINER" == "repeteco-db" || "$CONTAINER" == "repeteco-db-dev" ]]; then
   echo "Erro: use um container separado para restaurar." >&2
   exit 1
 fi
