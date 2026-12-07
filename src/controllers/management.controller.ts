@@ -313,6 +313,11 @@ export async function managementController(app: FastifyInstance) {
                         address,
                     ],
                 )
+
+                await client.query(
+                    `UPDATE usuario SET id_perfil = 2 WHERE id_usuario = $1 AND id_perfil = 3`,
+                    [managerRequest.id_usuario],
+                )
             }
 
             const result = await client.query(
