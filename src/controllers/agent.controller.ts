@@ -93,7 +93,7 @@ export async function agentController(app: FastifyInstance) {
          CROSS JOIN LATERAL (
            SELECT COALESCE(json_agg(json_build_object(
                     'id_patrocinador', p.id_patrocinador, 'nome', p.nome, 'foto_url', p.foto_url,
-                    'duracao', p.duracao
+                    'duracao', p.duracao, 'escala', p.escala::float8
                   ) ORDER BY p.nome, p.id_patrocinador), '[]') AS patrocinadores
              FROM quadra_patrocinador qp
              JOIN patrocinador p ON p.id_patrocinador = qp.id_patrocinador

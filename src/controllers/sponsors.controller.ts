@@ -13,7 +13,7 @@ const security: { [key: string]: string[] }[] = [{ bearerAuth: [] }, { cookieAut
 const paramsSchema = z.object({ id: uuid })
 
 const COLS = `p.id_patrocinador AS id, p.nome AS name, p.foto_url AS "imageUrl", p.duracao AS duration,
-  p.valor::float8 AS value,
+  p.escala::float8 AS scale, p.valor::float8 AS value,
   COALESCE((SELECT array_agg(qp.id_quadra ORDER BY qp.id_quadra) FROM quadra_patrocinador qp
             WHERE qp.id_patrocinador = p.id_patrocinador), '{}') AS "courtIds"`
 
@@ -80,9 +80,9 @@ export async function sponsorsController(app: FastifyInstance) {
         WHERE q.id_quadra=ANY($1::uuid[]) ORDER BY q.id_quadra FOR UPDATE OF q`, [data.courtIds])
             if (courts.rowCount !== data.courtIds.length) throw new HttpError(404, 'Uma ou mais quadras não foram encontradas')
             if (courts.rows.some(court => court.id_gestor !== managerId)) throw new HttpError(403, 'Você só pode vincular patrocinadores às suas quadras')
-            const result = await client.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,valor) VALUES($1,$2,$3,$4,$5)
-        RETURNING id_patrocinador AS id,nome AS name,foto_url AS "imageUrl",duracao AS duration,valor::float8 AS value`,
-                [managerId, data.name, data.imageUrl, data.duration, data.value])
+            const result = await client.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,escala,valor) VALUES($1,$2,$3,$4,COALESCE($5::numeric,1),$6)
+        RETURNING id_patrocinador AS id,nome AS name,foto_url AS "imageUrl",duracao AS duration,escala::float8 AS scale,valor::float8 AS value`,
+                [managerId, data.name, data.imageUrl, data.duration, data.scale ?? null, data.value])
             await client.query(`INSERT INTO quadra_patrocinador(id_quadra,id_patrocinador) SELECT unnest($1::uuid[]),$2::uuid`, [data.courtIds, result.rows[0].id])
             await client.query('COMMIT')
             return reply.code(201).send({ ...result.rows[0], courtIds: data.courtIds })
@@ -121,8 +121,8 @@ export async function sponsorsController(app: FastifyInstance) {
 
             await client.query(
                 `UPDATE patrocinador SET nome = COALESCE($2, nome), foto_url = COALESCE($3, foto_url),
-           duracao = COALESCE($4, duracao), valor = COALESCE($5, valor) WHERE id_patrocinador = $1`,
-                [id, body.name ?? null, body.imageUrl ?? null, body.duration ?? null, body.value ?? null])
+           duracao = COALESCE($4, duracao), valor = COALESCE($5, valor), escala = COALESCE($6, escala) WHERE id_patrocinador = $1`,
+                [id, body.name ?? null, body.imageUrl ?? null, body.duration ?? null, body.value ?? null, body.scale ?? null])
             const result = await client.query(`SELECT ${COLS} FROM patrocinador p WHERE p.id_patrocinador = $1`, [id])
             await client.query('COMMIT')
             return result.rows[0]
