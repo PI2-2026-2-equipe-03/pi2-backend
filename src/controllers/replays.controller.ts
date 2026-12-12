@@ -10,7 +10,7 @@ import {
     replayDownloadSchema, replayFiltersSchema, replayListItemSchema, replaySchema,
 } from '../schemas/api.js'
 import { createReplay, REPLAY_FIELDS as fields, REPLAY_INTERVAL_SECONDS, REPLAY_RECORDED_AT } from '../services/replay-creation.js'
-import { toMediaUrl } from '../services/storage.js'
+import { toMediaUrl, toThumbnailUrl } from '../services/storage.js'
 
 const createSchema = z.object({ courtId: uuid }).strict()
 const deleteSchema = z.object({ reason: z.string().trim().min(3, 'Informe o motivo da exclusão (3 a 500 caracteres)').max(500) }).strict()
@@ -115,6 +115,7 @@ export async function replaysController(app: FastifyInstance) {
                 ...row,
                 recordedAt: new Date(recordedAt).toISOString(),
                 downloadUrl: await toMediaUrl(row.downloadUrl),
+                thumbnailUrl: await toThumbnailUrl(row.downloadUrl),
             }))
         )
 
@@ -182,6 +183,7 @@ export async function replaysController(app: FastifyInstance) {
                 recordedAt: new Date(replay.recordedAt).toISOString(),
                 duration: replay.duration,
                 videoUrl: await toMediaUrl(replay.videoUrl),
+                thumbnailUrl: await toThumbnailUrl(replay.videoUrl),
                 expiresAt: new Date(replay.expiresAt).toISOString(),
             },
         }

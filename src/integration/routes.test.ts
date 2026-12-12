@@ -1483,7 +1483,8 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         vi.spyOn(storage, 'presignPut').mockImplementation(async (key: string, contentType: string) =>
             ({ url: `https://r2.test.invalid/${key}?assinatura`, method: 'PUT' as const, headers: { 'Content-Type': contentType } }))
         const exists = vi.spyOn(storage, 'exists').mockResolvedValue({ ok: false })
-        vi.spyOn(storage, 'presignGet').mockResolvedValue('https://r2.test.invalid/assinada')
+        // A URL assinada carrega a chave, para diferenciar vídeo e miniatura.
+        vi.spyOn(storage, 'presignGet').mockImplementation(async (key: string) => `https://r2.test.invalid/${key}?assinatura`)
 
         const pressedAt = new Date(Date.now() - 5_000).toISOString()
         const created = await app.inject({ method: 'POST', url: '/api/agent/replays', headers: agent(), payload: { id_quadra: agentCourtId, pressed_at: pressedAt } })
@@ -1528,11 +1529,18 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         const viewer = await account('espectador', '85977776666')
         const detail = await app.inject({ url: `/api/replays/${replay.id_replay}`, headers: bearer(viewer.token) })
         expect(detail.statusCode, detail.body).toBe(200)
-        expect(detail.json().data.videoUrl).toBe('https://r2.test.invalid/assinada')
+        const videoUrl = `https://r2.test.invalid/${video.key}?assinatura`
+        const thumbnailUrl = `https://r2.test.invalid/${thumb.key}?assinatura`
+        expect(detail.json().data).toMatchObject({ videoUrl, thumbnailUrl })
         const list = await app.inject({ url: `/api/replays?courtId=${agentCourtId}`, headers: bearer(viewer.token) })
-        expect(list.json().data.map((item: { downloadUrl: string }) => item.downloadUrl)).toEqual(['https://r2.test.invalid/assinada'])
+        expect(list.json().data).toEqual([expect.objectContaining({ downloadUrl: videoUrl, thumbnailUrl })])
         const download = await app.inject({ url: `/api/replays/${replay.id_replay}/download`, headers: bearer(viewer.token) })
-        expect(download.json().data.downloadUrl).toBe('https://r2.test.invalid/assinada')
+        expect(download.json().data.downloadUrl).toBe(videoUrl)
+
+        // URL externa (legado) não tem miniatura no bucket.
+        await db.query('UPDATE replay SET arquivo_url=$2 WHERE id_replay=$1', [replay.id_replay, 'https://legado.test.invalid/video.mp4'])
+        const legacy = await app.inject({ url: `/api/replays/${replay.id_replay}`, headers: bearer(viewer.token) })
+        expect(legacy.json().data).toMatchObject({ videoUrl: 'https://legado.test.invalid/video.mp4', thumbnailUrl: null })
     })
 
     it('quadra indisponível retorna 422 e DELETE descarta o pendente registrando a falha', async () => {
