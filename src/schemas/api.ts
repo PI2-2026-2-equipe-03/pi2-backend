@@ -71,18 +71,18 @@ export const replayFiltersSchema = paginationQuerySchema.extend({
 }).strict()
 
 const cameraStatus = z.enum(['ativa', 'inativa', 'manutencao'])
-export const cameraSchema = z.object({ id, quadraId: id, identificador: z.string(), status: cameraStatus })
+export const cameraSchema = z.object({ id, quadraId: id, identificador: z.number(), status: cameraStatus })
 export const camerasQuerySchema = z.object({
     quadraId: id.optional(),
     status: cameraStatus.optional(),
 }).strict()
 export const cameraCreateBodySchema = z.object({
     quadraId: id,
-    identificador: z.string().trim().min(1).max(100),
+    identificador: z.number(),
     status: cameraStatus.optional(),
 }).strict()
 export const cameraUpdateBodySchema = z.object({
-    identificador: z.string().trim().min(1).max(100).optional(),
+    identificador: z.number(),
     status: cameraStatus.optional(),
 }).strict().refine(
     v => Object.keys(v).length > 0,
