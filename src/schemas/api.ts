@@ -82,7 +82,7 @@ export const cameraCreateBodySchema = z.object({
     status: cameraStatus.optional(),
 }).strict()
 export const cameraUpdateBodySchema = z.object({
-    identificador: z.number(),
+    identificador: z.string().trim().min(1).max(100).optional(),
     status: cameraStatus.optional(),
 }).strict().refine(
     v => Object.keys(v).length > 0,
