@@ -432,3 +432,50 @@ export const managerRequestResponseSchema = z.object({
     status: z.enum(['PENDING', 'APPROVED', 'REJECTED']),
     message: z.string(),
 })
+
+// Composição do replay por câmera (issue #99). Proporções e artes são listas fechadas:
+// cada uma precisa existir no agente (ffmpeg) e no front (prévia).
+export const ASPECT_RATIOS = ['9:16', '4:5', '1:1', '4:3', '16:9'] as const
+export const VIDEO_POSITIONS = ['center', 'high'] as const
+export const BACKGROUNDS = ['ondas', 'quadra', 'padrao', 'liso'] as const
+const decimals = (places: number) => (value: number) => Math.abs(value * 10 ** places - Math.round(value * 10 ** places)) < 0.000001
+
+export const cameraCompositionBodySchema = z.object({
+    aspectRatio: z.enum(ASPECT_RATIOS),
+    crop: z.object({
+        x: z.number().min(0).max(1).refine(decimals(3), 'Use no máximo três casas decimais'),
+        y: z.number().min(0).max(1).refine(decimals(3), 'Use no máximo três casas decimais'),
+        zoom: z.number().min(1).max(3).refine(decimals(2), 'Use no máximo duas casas decimais'),
+    }).strict(),
+    videoPosition: z.enum(VIDEO_POSITIONS),
+    background: z.enum(BACKGROUNDS),
+    // versão que o front carregou; null quando a câmera estava herdando. Obrigatório mesmo quando null.
+    expectedVersion: z.number().int().min(1).nullable(),
+}).strict()
+
+export const cameraFrameBodySchema = z.object({
+    imageUrl: sponsorBodySchema.shape.imageUrl,
+    width: z.number().int().min(1).max(32767),
+    height: z.number().int().min(1).max(32767),
+}).strict()
+
+export const cameraCompositionSchema = z.object({
+    cameraId: id,
+    inherited: z.boolean(),
+    aspectRatio: z.enum(ASPECT_RATIOS),
+    crop: z.object({ x: z.number(), y: z.number(), zoom: z.number() }),
+    videoPosition: z.enum(VIDEO_POSITIONS),
+    background: z.enum(BACKGROUNDS),
+    version: z.number().int().nullable(),
+    updatedAt: z.iso.datetime().nullable(),
+    updatedBy: z.object({ id, name: z.string() }).nullable(),
+    applied: z.object({ version: z.number().int(), at: z.iso.datetime() }).nullable(),
+    frame: z.object({
+        url: z.string(),
+        source: z.enum(['agent', 'manual']),
+        width: z.number().int(),
+        height: z.number().int(),
+        capturedAt: z.iso.datetime(),
+    }).nullable(),
+    agentLastSeenAt: z.iso.datetime().nullable(),
+})

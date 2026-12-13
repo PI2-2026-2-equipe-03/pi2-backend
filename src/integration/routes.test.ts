@@ -1678,3 +1678,160 @@ describe('B7-02 — composição por câmera: migração 019', () => {
         expect((await db.query('SELECT 1 FROM camera_frame WHERE id_camera=$1', [cameraId])).rowCount).toBe(0)
     })
 })
+
+describe('B7-02 — rotas de composição e frame do admin', () => {
+    let adm: { id: string; token: string }
+    let cli: { id: string; token: string }
+    let usr: { id: string; token: string }
+    let comp: { arenaId: string; courtId: string; cameraId: string; otherCameraId: string }
+    const url = (id: string, path = 'composition') => `/api/cameras/${id}/${path}`
+    const valid = { aspectRatio: '4:5', crop: { x: 0.42, y: 0.55, zoom: 1.25 }, videoPosition: 'high', background: 'quadra', expectedVersion: null as number | null }
+
+    beforeAll(async () => {
+        Object.assign(process.env, s3Env)
+        adm = await account('adm-composicao', '85966660001')
+        cli = await account('cli-composicao', '85966660002')
+        usr = await account('usr-composicao', '85966660003')
+        await db.query(`INSERT INTO administrador(id_usuario) SELECT id_usuario FROM usuario_auth WHERE id_auth=$1`, [adm.id])
+        await db.query(`INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco)
+            SELECT id_usuario,'Arena Composição','98765432100','Rua Teste' FROM usuario_auth WHERE id_auth=$1`, [cli.id])
+        // Arena própria: o agentLastSeenAt não depende dos agentes criados (e revogados) pelas outras suítes.
+        const ownArenaId = (await db.query(`INSERT INTO arena(id_gestor,nome,cidade,endereco)
+            SELECT id_gestor,'Arena Composição','Fortaleza','Rua 3' FROM arena WHERE id_arena=$1 RETURNING id_arena`, [arenaId])).rows[0].id_arena
+        const courtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Composição') RETURNING id_quadra`, [ownArenaId])).rows[0].id_quadra
+        const [cameraId, otherCameraId] = (await db.query(
+            `INSERT INTO camera(id_quadra,identificador) VALUES($1,'COMP-1'),($1,'COMP-2') RETURNING id_camera`, [courtId])).rows.map(row => row.id_camera)
+        comp = { arenaId: ownArenaId, courtId, cameraId, otherCameraId }
+    })
+    afterAll(() => { vi.restoreAllMocks(); clearS3Env() })
+
+    it('exige ADM nas quatro rotas: sem sessão 401, CLI e USR 403', async () => {
+        const routes = [
+            { method: 'GET', url: url(comp.cameraId) },
+            { method: 'PUT', url: url(comp.cameraId), payload: valid },
+            { method: 'DELETE', url: url(comp.cameraId) },
+            { method: 'PUT', url: url(comp.cameraId, 'frame'), payload: { imageUrl: 'https://cdn.exemplo/f.jpg', width: 1920, height: 1080 } },
+        ] as const
+        for (const route of routes) {
+            expect((await app.inject(route)).statusCode, `${route.method} ${route.url} sem sessão`).toBe(401)
+            for (const who of [cli, usr]) expect((await app.inject({ ...route, headers: bearer(who.token) })).statusCode, `${route.method} ${route.url}`).toBe(403)
+        }
+        expect((await app.inject({ url: url(comp.cameraId), headers: bearer(adm.token) })).statusCode).toBe(200)
+    })
+
+    it('câmera sem linha herda: inherited true, version null e padrões', async () => {
+        const response = await app.inject({ url: url(comp.cameraId), headers: bearer(adm.token) })
+        expect(response.statusCode, response.body).toBe(200)
+        expect(response.json().data).toEqual({
+            cameraId: comp.cameraId, inherited: true, aspectRatio: '9:16', crop: { x: 0.5, y: 0.5, zoom: 1 },
+            videoPosition: 'center', background: 'ondas', version: null, updatedAt: null, updatedBy: null,
+            applied: null, frame: null, agentLastSeenAt: null,
+        })
+        expect((await app.inject({ url: url(randomUUID()), headers: bearer(adm.token) })).statusCode).toBe(404)
+        expect((await app.inject({ url: url('nao-e-uuid'), headers: bearer(adm.token) })).statusCode).toBe(400)
+    })
+
+    it('PUT cria a versão 1, incrementa a cada gravação e devolve números (não strings)', async () => {
+        const headers = bearer(adm.token)
+        const created = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: valid })
+        expect(created.statusCode, created.body).toBe(200)
+        console.log('GET/PUT composition →', JSON.stringify(created.json()))
+        expect(created.json().data).toMatchObject({
+            cameraId: comp.cameraId, inherited: false, aspectRatio: '4:5', crop: { x: 0.42, y: 0.55, zoom: 1.25 },
+            videoPosition: 'high', background: 'quadra', version: 1, applied: null,
+            updatedBy: { id: expect.any(String), name: 'adm-composicao' },
+        })
+        const again = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: { ...valid, expectedVersion: 1, aspectRatio: '1:1', videoPosition: 'center' } })
+        expect(again.json().data).toMatchObject({ version: 2, aspectRatio: '1:1', videoPosition: 'center' })
+        expect((await db.query('SELECT posicao_video FROM camera_composicao WHERE id_camera=$1', [comp.cameraId])).rows[0].posicao_video).toBe('centro')
+        expect((await app.inject({ url: url(comp.cameraId), headers })).json().data.version).toBe(2)
+    })
+
+    it('dois PUT com o mesmo expectedVersion: o segundo recebe 409 VERSION_CONFLICT e nada é gravado', async () => {
+        const headers = bearer(adm.token)
+        const first = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: { ...valid, expectedVersion: 2, background: 'liso' } })
+        expect(first.statusCode, first.body).toBe(200)
+        const second = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: { ...valid, expectedVersion: 2, background: 'padrao' } })
+        expect(second.statusCode).toBe(409)
+        console.log('409 →', second.body)
+        expect(second.json().error.code).toBe('VERSION_CONFLICT')
+        expect((await db.query('SELECT arte_fundo, versao FROM camera_composicao WHERE id_camera=$1', [comp.cameraId])).rows[0]).toEqual({ arte_fundo: 'liso', versao: 3 })
+        // expectedVersion null com a linha já existente também conflita.
+        expect((await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: valid })).statusCode).toBe(409)
+        // Câmera sem linha com expectedVersion numérico: nada a atualizar.
+        expect((await app.inject({ method: 'PUT', url: url(comp.otherCameraId), headers, payload: { ...valid, expectedVersion: 1 } })).statusCode).toBe(409)
+        expect((await db.query('SELECT 1 FROM camera_composicao WHERE id_camera=$1', [comp.otherCameraId])).rowCount).toBe(0)
+        expect((await app.inject({ method: 'PUT', url: url(randomUUID()), headers, payload: valid })).statusCode).toBe(404)
+    })
+
+    it('duas gravações simultâneas com o mesmo expectedVersion resultam em 200 e 409', async () => {
+        const headers = bearer(adm.token)
+        const responses = await Promise.all([1, 2].map(n => app.inject({ method: 'PUT', url: url(comp.otherCameraId), headers, payload: { ...valid, crop: { x: n / 10, y: 0.5, zoom: 1 } } })))
+        expect(responses.map(item => item.statusCode).sort()).toEqual([200, 409])
+    })
+
+    it('valida cada campo (faixa, casas decimais, lista fechada) e exige todos', async () => {
+        const headers = bearer(adm.token)
+        const bad: Record<string, unknown>[] = [
+            { ...valid, aspectRatio: '2:1' }, { ...valid, videoPosition: 'centro' }, { ...valid, background: 'neon' },
+            { ...valid, crop: { x: -0.1, y: 0.5, zoom: 1 } }, { ...valid, crop: { x: 1.01, y: 0.5, zoom: 1 } },
+            { ...valid, crop: { x: 0.5, y: 2, zoom: 1 } }, { ...valid, crop: { x: 0.5, y: 0.5, zoom: 0.99 } },
+            { ...valid, crop: { x: 0.5, y: 0.5, zoom: 3.01 } }, { ...valid, crop: { x: 0.1234, y: 0.5, zoom: 1 } },
+            { ...valid, crop: { x: 0.5, y: 0.5, zoom: 1.255 } }, { ...valid, expectedVersion: 0 }, { ...valid, expectedVersion: 'x' },
+            { ...valid, extra: true },
+        ]
+        for (const field of ['aspectRatio', 'crop', 'videoPosition', 'background', 'expectedVersion']) {
+            const { [field]: _omitted, ...partial } = valid as Record<string, unknown>
+            bad.push(partial)
+        }
+        for (const payload of bad) {
+            const response = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload })
+            expect(response.statusCode, JSON.stringify(payload)).toBe(400)
+            expect(response.json().error.code).toBe('VALIDATION_ERROR')
+        }
+    })
+
+    it('PUT /frame grava o frame manual e valida a URL e o tamanho', async () => {
+        const headers = bearer(adm.token)
+        const response = await app.inject({ method: 'PUT', url: url(comp.cameraId, 'frame'), headers,
+            payload: { imageUrl: 'https://cdn.exemplo/images/f.webp', width: 1920, height: 1080 } })
+        expect(response.statusCode, response.body).toBe(200)
+        expect(response.json().data.frame).toEqual({ url: 'https://cdn.exemplo/images/f.webp', source: 'manual', width: 1920, height: 1080, capturedAt: expect.any(String) })
+        // O frame não altera a versão da composição.
+        expect(response.json().data.version).toBe(3)
+        for (const payload of [
+            { imageUrl: 'ftp://x/y.jpg', width: 10, height: 10 }, { imageUrl: 'https://x/y.jpg', width: 0, height: 10 },
+            { imageUrl: 'https://x/y.jpg', width: 10 }, { imageUrl: 'https://x/y.jpg', width: 10.5, height: 10 },
+        ]) expect((await app.inject({ method: 'PUT', url: url(comp.cameraId, 'frame'), headers, payload })).statusCode, JSON.stringify(payload)).toBe(400)
+        expect((await app.inject({ method: 'PUT', url: url(randomUUID(), 'frame'), headers, payload: { imageUrl: 'https://x/y.jpg', width: 10, height: 10 } })).statusCode).toBe(404)
+        // Frame sem composição própria: a câmera continua herdando, mas o editor já vê o frame.
+        const only = await app.inject({ method: 'PUT', url: url(comp.otherCameraId, 'frame'), headers, payload: { imageUrl: '/uploads/f.webp', width: 640, height: 360 } })
+        expect(only.json().data.frame.url).toBe('/uploads/f.webp')
+    })
+
+    it('frame do agente sai como URL GET assinada e agentLastSeenAt vem dos agentes ativos', async () => {
+        const { storage } = await import('../services/storage.js')
+        const sign = vi.spyOn(storage, 'presignGet').mockResolvedValue('https://r2.test.invalid/frames/assinada')
+        const key = `frames/${comp.arenaId}/${comp.cameraId}.jpg`
+        await db.query(`UPDATE camera_frame SET chave_objeto=$2, url_externa=NULL, origem='agente' WHERE id_camera=$1`, [comp.cameraId, key])
+        // Dois agentes ativos e um inativo mais recente: vale o máximo só dos ativos.
+        await db.query(`INSERT INTO agente(id_arena,token_hash,ativo,ultimo_contato_em) VALUES
+            ($1,repeat('a',64),true,'2026-12-01T10:00:00Z'),($1,repeat('b',64),true,'2026-12-02T10:00:00Z'),($1,repeat('c',64),false,'2026-12-03T10:00:00Z')`, [comp.arenaId])
+        const response = await app.inject({ url: url(comp.cameraId), headers: bearer(adm.token) })
+        expect(response.json().data.frame).toMatchObject({ url: 'https://r2.test.invalid/frames/assinada', source: 'agent' })
+        expect(sign).toHaveBeenCalledWith(key, undefined)
+        expect(response.json().data.agentLastSeenAt).toBe('2026-12-02T10:00:00.000Z')
+    })
+
+    it('DELETE volta a herdar, é idempotente e recomeçar a composição reinicia a versão em 1', async () => {
+        const headers = bearer(adm.token)
+        const removed = await app.inject({ method: 'DELETE', url: url(comp.cameraId), headers })
+        expect(removed.statusCode, removed.body).toBe(200)
+        expect(removed.json().message).toEqual(expect.any(String))
+        const after = (await app.inject({ url: url(comp.cameraId), headers })).json().data
+        expect(after).toMatchObject({ inherited: true, version: null, aspectRatio: '9:16', applied: null })
+        expect((await app.inject({ method: 'DELETE', url: url(comp.cameraId), headers })).statusCode).toBe(200)
+        expect((await app.inject({ method: 'DELETE', url: url(randomUUID()), headers })).statusCode).toBe(404)
+        expect((await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: valid })).json().data.version).toBe(1)
+    })
+})
