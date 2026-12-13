@@ -1480,7 +1480,6 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         await db.query(`INSERT INTO camera_composicao(id_camera,proporcao,recorte_x,recorte_y,recorte_zoom,posicao_video,arte_fundo,versao)
             VALUES($1,'4:5',0.42,0.55,1.25,'alto','quadra',3)`, [cameraId])
         const camera = await courtOf()
-        console.log('config do agente com composicao →', JSON.stringify(camera))
         expect(camera).toEqual({
             id_camera: cameraId, identificador: '1',
             composicao: { versao: 3, proporcao: '4:5', recorte: { x: 0.42, y: 0.55, zoom: 1.25 }, posicao_video: 'alto', arte_fundo: 'quadra' },
@@ -1868,7 +1867,6 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         const headers = bearer(adm.token)
         const created = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: valid })
         expect(created.statusCode, created.body).toBe(200)
-        console.log('GET/PUT composition →', JSON.stringify(created.json()))
         expect(created.json().data).toMatchObject({
             cameraId: comp.cameraId, inherited: false, aspectRatio: '4:5', crop: { x: 0.42, y: 0.55, zoom: 1.25 },
             videoPosition: 'high', background: 'quadra', version: 1, applied: null,
@@ -1886,7 +1884,6 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         expect(first.statusCode, first.body).toBe(200)
         const second = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: { ...valid, expectedVersion: 2, background: 'padrao' } })
         expect(second.statusCode).toBe(409)
-        console.log('409 →', second.body)
         expect(second.json().error.code).toBe('VERSION_CONFLICT')
         expect((await db.query('SELECT arte_fundo, versao FROM camera_composicao WHERE id_camera=$1', [comp.cameraId])).rows[0]).toEqual({ arte_fundo: 'liso', versao: 3 })
         // expectedVersion null com a linha já existente também conflita.
