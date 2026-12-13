@@ -1642,3 +1642,39 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect((await app.inject({ url: otherConfig, headers: agent(otherToken) })).statusCode).toBe(200)
     })
 })
+
+describe('B7-02 — composição por câmera: migração 019', () => {
+    it('semeia uma câmera com composição própria e as demais herdando', async () => {
+        const own = await db.query(`SELECT c.identificador, cc.proporcao, cc.recorte_x::float8 AS x, cc.versao, cc.versao_aplicada
+            FROM camera_composicao cc JOIN camera c ON c.id_camera = cc.id_camera`)
+        expect(own.rows).toEqual([{ identificador: 'CAM-BELEM-01', proporcao: '4:5', x: 0.42, versao: 1, versao_aplicada: null }])
+        const inheriting = await db.query(`SELECT count(*)::int AS total FROM camera c
+            WHERE NOT EXISTS (SELECT 1 FROM camera_composicao cc WHERE cc.id_camera = c.id_camera)`)
+        expect(inheriting.rows[0].total).toBeGreaterThan(0)
+    })
+
+    it('aceita duração de replay entre 1 e 120 s e recusa fora disso', async () => {
+        const insert = (seconds: number) => db.query(
+            `INSERT INTO replay(id_quadra,data_geracao,hora_geracao,duracao_segundos) VALUES($1,CURRENT_DATE,'09:00',$2) RETURNING duracao_segundos`,
+            [courtId, seconds])
+        expect((await insert(27)).rows[0].duracao_segundos).toBe(27)
+        expect((await insert(120)).rows[0].duracao_segundos).toBe(120)
+        for (const seconds of [0, 121]) await expect(insert(seconds)).rejects.toMatchObject({ code: '23514' })
+    })
+
+    it('recusa valores fora da lista fechada e frame sem origem de arquivo', async () => {
+        const cameraId = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'MIG-1') RETURNING id_camera`, [courtId])).rows[0].id_camera
+        const compose = (proporcao: string, zoom = 1) => db.query(
+            `INSERT INTO camera_composicao(id_camera,proporcao,recorte_zoom) VALUES($1,$2,$3)`, [cameraId, proporcao, zoom])
+        await expect(compose('2:1')).rejects.toMatchObject({ code: '23514' })
+        await expect(compose('1:1', 3.5)).rejects.toMatchObject({ code: '23514' })
+        await expect(db.query(`INSERT INTO camera_frame(id_camera,origem,largura,altura,capturado_em) VALUES($1,'manual',10,10,now())`, [cameraId]))
+            .rejects.toMatchObject({ code: '23514' })
+        // ON DELETE CASCADE: apagar a câmera apaga a composição e o frame.
+        await compose('1:1')
+        await db.query(`INSERT INTO camera_frame(id_camera,url_externa,origem,largura,altura,capturado_em) VALUES($1,'https://x/y.jpg','manual',10,10,now())`, [cameraId])
+        await db.query('DELETE FROM camera WHERE id_camera=$1', [cameraId])
+        expect((await db.query('SELECT 1 FROM camera_composicao WHERE id_camera=$1', [cameraId])).rowCount).toBe(0)
+        expect((await db.query('SELECT 1 FROM camera_frame WHERE id_camera=$1', [cameraId])).rowCount).toBe(0)
+    })
+})

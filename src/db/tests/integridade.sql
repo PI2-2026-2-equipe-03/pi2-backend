@@ -62,9 +62,9 @@ $q$INSERT INTO usuario (nome, email, senha_hash)
 SELECT pg_temp.esperar_erro('UNIQUE: telefone duplicado normalizado', '23505',
 $q$INSERT INTO usuario (nome, email, telefone) VALUES ('Tel', 'tel@example.com', '(91) 99999-0001')$q$);
 
-SELECT pg_temp.esperar_erro('CHECK: replay com duração diferente de 30s', '23514',
+SELECT pg_temp.esperar_erro('CHECK: replay com duração fora de 1 a 120s', '23514',
 $q$INSERT INTO replay (id_quadra, data_geracao, hora_geracao, duracao_segundos)
-   VALUES ('40000000-0000-0000-0000-000000000001', CURRENT_DATE, '10:00', 60)$q$);
+   VALUES ('40000000-0000-0000-0000-000000000001', CURRENT_DATE, '10:00', 121)$q$);
 
 SELECT pg_temp.esperar_erro('CHECK: motivo de auditoria curto', '23514',
 $q$INSERT INTO replay_auditoria (id_replay, id_auth, motivo)

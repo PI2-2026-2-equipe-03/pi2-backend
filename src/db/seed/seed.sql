@@ -162,6 +162,15 @@ ON CONFLICT (id_camera) DO NOTHING;
 
 
 -- =========================================================
+-- COMPOSIÇÃO DO REPLAY POR CÂMERA
+-- CAM-BELEM-01 tem composição própria; as demais câmeras não têm linha e herdam o padrão do agente
+-- =========================================================
+
+INSERT INTO camera_composicao (id_camera, proporcao, recorte_x, recorte_y, recorte_zoom, posicao_video, arte_fundo)
+VALUES ('50000000-0000-0000-0000-000000000001', '4:5', 0.42, 0.55, 1.25, 'alto', 'ondas')
+ON CONFLICT (id_camera) DO NOTHING;
+
+-- =========================================================
 -- REPLAYS
 -- =========================================================
 
