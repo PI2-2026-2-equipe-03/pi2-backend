@@ -73,7 +73,8 @@ const keysOf = (r: AgentReplay) =>
 export async function agentController(app: FastifyInstance) {
   app.addHook('preHandler', requireAgent)
 
-  // Quadras disponíveis da arena com a câmera ativa (identificador = canal do DVR) e os patrocinadores de cada uma.
+  // Quadras disponíveis da arena com a câmera ativa (identificador = canal do DVR), a composição dela
+  // (null = herda o config.json do agente) e os patrocinadores de cada quadra.
   // A arena é identificada pelo código (ARENA-XXXX); o UUID fica restrito às junções internas.
   app.get('/agent/arenas/:code/config', hidden, async request => {
     const { code } = parse(configParams, request.params)
@@ -82,13 +83,17 @@ export async function agentController(app: FastifyInstance) {
     // Código inexistente ou de outra arena: 403, sem revelar se o código existe.
     assertAgentArena(request, arenaId)
     const { rows } = await app.pg.query(
-      `SELECT q.id_quadra, q.nome, c.id_camera, c.identificador, ps.patrocinadores
+      `SELECT q.id_quadra, q.nome, c.id_camera, c.identificador, ps.patrocinadores,
+              cc.id_camera IS NOT NULL AS tem_composicao, cc.versao, cc.proporcao, cc.recorte_x::float8 AS recorte_x,
+              cc.recorte_y::float8 AS recorte_y, cc.recorte_zoom::float8 AS recorte_zoom, cc.posicao_video, cc.arte_fundo
          FROM quadra q
          LEFT JOIN LATERAL (
            SELECT id_camera, identificador FROM camera
             WHERE id_quadra = q.id_quadra AND status = 'ativa'
             ORDER BY identificador LIMIT 1
          ) c ON true
+         -- Composição da câmera ativa (a mesma escolhida acima); sem linha, o agente herda o config.json.
+         LEFT JOIN camera_composicao cc ON cc.id_camera = c.id_camera
          -- Patrocinadores vinculados à quadra: o agente aplica os logos como marca d'água no replay.
          CROSS JOIN LATERAL (
            SELECT COALESCE(json_agg(json_build_object(
@@ -108,7 +113,17 @@ export async function agentController(app: FastifyInstance) {
       quadras: rows.map(row => ({
         id_quadra: row.id_quadra,
         nome: row.nome,
-        camera: row.id_camera ? { id_camera: row.id_camera, identificador: row.identificador } : null,
+        camera: row.id_camera ? {
+          id_camera: row.id_camera,
+          identificador: row.identificador,
+          composicao: row.tem_composicao ? {
+            versao: row.versao,
+            proporcao: row.proporcao,
+            recorte: { x: row.recorte_x, y: row.recorte_y, zoom: row.recorte_zoom },
+            posicao_video: row.posicao_video,
+            arte_fundo: row.arte_fundo,
+          } : null,
+        } : null,
         patrocinadores: row.patrocinadores,
       })),
     }

@@ -1463,9 +1463,30 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect(response.statusCode, response.body).toBe(200)
         const body = response.json()
         expect(body.arena).toEqual({ id_arena: arenaId, codigo_arena: expect.stringMatching(/^ARENA-[2-9A-HJ-NP-Z]{4}$/), nome: 'Arena B302' })
-        expect(body.quadras.find((q: { id_quadra: string }) => q.id_quadra === agentCourtId).camera).toEqual({ id_camera: cameraId, identificador: '1' })
+        expect(body.quadras.find((q: { id_quadra: string }) => q.id_quadra === agentCourtId).camera).toEqual({ id_camera: cameraId, identificador: '1', composicao: null })
         expect((await db.query('SELECT ultimo_contato_em FROM agente WHERE id_arena=$1 AND ativo', [arenaId])).rows[0].ultimo_contato_em).not.toBeNull()
         expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)
+    })
+
+    it('config devolve a composição da câmera ativa (e só dela), com números e nomes em português', async () => {
+        const inactiveId = (await db.query(`INSERT INTO camera(id_quadra,identificador,status) VALUES($1,'0','inativa') RETURNING id_camera`, [agentCourtId])).rows[0].id_camera
+        const secondId = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'2') RETURNING id_camera`, [agentCourtId])).rows[0].id_camera
+        // Só a câmera inativa e a segunda (não ativa na ordem) têm composição: a ativa herda.
+        await db.query(`INSERT INTO camera_composicao(id_camera,proporcao,posicao_video) VALUES($1,'1:1','alto'),($2,'16:9','alto')`, [inactiveId, secondId])
+        const courtOf = async () => ((await app.inject({ url: config, headers: agent() })).json().quadras as { id_quadra: string; camera: { composicao: unknown } }[])
+            .find(q => q.id_quadra === agentCourtId)!.camera
+        expect((await courtOf()).composicao).toBeNull()
+
+        await db.query(`INSERT INTO camera_composicao(id_camera,proporcao,recorte_x,recorte_y,recorte_zoom,posicao_video,arte_fundo,versao)
+            VALUES($1,'4:5',0.42,0.55,1.25,'alto','quadra',3)`, [cameraId])
+        const camera = await courtOf()
+        console.log('config do agente com composicao →', JSON.stringify(camera))
+        expect(camera).toEqual({
+            id_camera: cameraId, identificador: '1',
+            composicao: { versao: 3, proporcao: '4:5', recorte: { x: 0.42, y: 0.55, zoom: 1.25 }, posicao_video: 'alto', arte_fundo: 'quadra' },
+        })
+        await db.query('DELETE FROM camera WHERE id_camera = ANY($1::uuid[])', [[inactiveId, secondId]])
+        await db.query('DELETE FROM camera_composicao WHERE id_camera = $1', [cameraId])
     })
 
     it('config devolve os patrocinadores de cada quadra para a marca d\'água', async () => {
