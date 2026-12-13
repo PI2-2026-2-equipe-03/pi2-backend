@@ -1924,6 +1924,14 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         }
     })
 
+    it('documenta as rotas do admin no OpenAPI e esconde as do agente', async () => {
+        const spec = (await app.inject({ url: '/api/openapi.json' })).json()
+        expect(Object.keys(spec.paths['/api/cameras/{id}/composition']).sort()).toEqual(['delete', 'get', 'put'])
+        expect(spec.paths['/api/cameras/{id}/frame']).toHaveProperty('put')
+        expect(spec.paths['/api/cameras/{id}/composition'].put.responses).toHaveProperty('409')
+        expect(Object.keys(spec.paths).filter(path => path.startsWith('/api/agent/cameras'))).toEqual([])
+    })
+
     it('PUT /frame grava o frame manual e valida a URL e o tamanho', async () => {
         const headers = bearer(adm.token)
         const response = await app.inject({ method: 'PUT', url: url(comp.cameraId, 'frame'), headers,
