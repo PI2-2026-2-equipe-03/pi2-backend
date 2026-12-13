@@ -107,6 +107,11 @@ export function replayObjectKeys(r: { arenaId: string; courtId: string; recordin
     return { video: `${base}.mp4`, thumb: `${base}.jpg` }
 }
 
+/** Chave do frame de referência da câmera: um objeto por câmera, sobrescrito a cada captura. */
+export function frameObjectKey(arenaId: string, cameraId: string) {
+    return `frames/${arenaId}/${cameraId}.jpg`
+}
+
 export function thumbKeyOf(videoKey: string) {
     return videoKey.replace(/\.mp4$/, '.jpg')
 }

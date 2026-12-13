@@ -1598,6 +1598,84 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect((await app.inject({ method: 'DELETE', url: `/api/agent/replays/${id}`, headers: agent() })).statusCode).toBe(404)
     })
 
+    it('frame: frame-upload-url e frame/complete gravam o frame do agente e isolam outras arenas', async () => {
+        const { storage } = await import('../services/storage.js')
+        vi.spyOn(storage, 'presignPut').mockImplementation(async (key: string, contentType: string) =>
+            ({ url: `https://r2.test.invalid/${key}?assinatura`, method: 'PUT' as const, headers: { 'Content-Type': contentType } }))
+        const exists = vi.spyOn(storage, 'exists').mockResolvedValue({ ok: false })
+        const base = `/api/agent/cameras/${cameraId}`
+        const key = `frames/${arenaId}/${cameraId}.jpg`
+        const capture = { largura: 1920, altura: 1080, capturado_em: new Date(Date.now() - 1_000).toISOString() }
+
+        const urls = await app.inject({ method: 'POST', url: `${base}/frame-upload-url`, headers: agent(), payload: {} })
+        expect(urls.statusCode, urls.body).toBe(200)
+        expect(urls.json()).toEqual({ expira_em_segundos: 600, key, url: `https://r2.test.invalid/${key}?assinatura`, method: 'PUT', headers: { 'Content-Type': 'image/jpeg' } })
+
+        // Outra arena: 403; câmera inexistente: 404; sem token: 401.
+        for (const path of ['frame-upload-url', 'frame/complete']) {
+            expect((await app.inject({ method: 'POST', url: `${base}/${path}`, headers: agent(otherToken), payload: capture })).statusCode, path).toBe(403)
+            expect((await app.inject({ method: 'POST', url: `/api/agent/cameras/${randomUUID()}/${path}`, headers: agent(), payload: capture })).statusCode, path).toBe(404)
+            expect((await app.inject({ method: 'POST', url: `${base}/${path}`, payload: capture })).statusCode, path).toBe(401)
+        }
+
+        // Objeto ainda ausente: 409; capturado_em no futuro: 422; corpo inválido: 400.
+        expect((await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: capture })).statusCode).toBe(409)
+        exists.mockResolvedValue({ ok: true, size: 90_000 })
+        const future = await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: { ...capture, capturado_em: new Date(Date.now() + 3_600_000).toISOString() } })
+        expect(future.statusCode).toBe(422)
+        expect((await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: { ...capture, largura: 0 } })).statusCode).toBe(400)
+
+        const done = await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: capture })
+        expect(done.statusCode, done.body).toBe(200)
+        expect(done.json()).toEqual({ capturado_em: capture.capturado_em })
+        expect(exists).toHaveBeenLastCalledWith(key)
+        expect((await db.query('SELECT chave_objeto, url_externa, origem, largura, altura FROM camera_frame WHERE id_camera=$1', [cameraId])).rows)
+            .toEqual([{ chave_objeto: key, url_externa: null, origem: 'agente', largura: 1920, altura: 1080 }])
+
+        // Repetir sobrescreve (um frame por câmera); o manual do admin depois substitui o do agente.
+        expect((await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: { ...capture, largura: 1280, altura: 720 } })).statusCode).toBe(200)
+        expect((await db.query('SELECT largura FROM camera_frame WHERE id_camera=$1', [cameraId])).rows).toEqual([{ largura: 1280 }])
+        await db.query(`UPDATE camera_frame SET chave_objeto=NULL, url_externa='https://cdn.exemplo/m.jpg', origem='manual' WHERE id_camera=$1`, [cameraId])
+        expect((await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: capture })).statusCode).toBe(200)
+        expect((await db.query('SELECT chave_objeto, url_externa, origem FROM camera_frame WHERE id_camera=$1', [cameraId])).rows)
+            .toEqual([{ chave_objeto: key, url_externa: null, origem: 'agente' }])
+
+        // Sem storage configurado (dev): 503 STORAGE_UNAVAILABLE.
+        clearS3Env()
+        const unavailable = await app.inject({ method: 'POST', url: `${base}/frame-upload-url`, headers: agent(), payload: {} })
+        expect(unavailable.statusCode).toBe(503)
+        expect(unavailable.json().error.code).toBe('STORAGE_UNAVAILABLE')
+        Object.assign(process.env, s3Env)
+    })
+
+    it('composition/applied grava a versão aplicada, aceita antiga e null e recusa versão maior com 422', async () => {
+        const url = `/api/agent/cameras/${cameraId}/composition/applied`
+        const applied = async () => (await db.query('SELECT versao_aplicada AS v, aplicada_em IS NOT NULL AS has_date FROM camera_composicao WHERE id_camera=$1', [cameraId])).rows[0]
+        // Sem composição própria (herda): só null é aceito.
+        expect((await app.inject({ method: 'POST', url, headers: agent(), payload: { versao: null } })).statusCode).toBe(200)
+        expect((await app.inject({ method: 'POST', url, headers: agent(), payload: { versao: 1 } })).statusCode).toBe(422)
+
+        await db.query(`INSERT INTO camera_composicao(id_camera,proporcao,versao) VALUES($1,'4:5',3)`, [cameraId])
+        const ok = await app.inject({ method: 'POST', url, headers: agent(), payload: { versao: 3 } })
+        expect(ok.statusCode, ok.body).toBe(200)
+        expect(await applied()).toEqual({ v: 3, has_date: true })
+        expect((await app.inject({ method: 'POST', url, headers: agent(), payload: { versao: 4 } })).statusCode).toBe(422)
+        expect(await applied()).toEqual({ v: 3, has_date: true })
+        // Versão antiga é aceita: o front segue mostrando "aguardando".
+        expect((await app.inject({ method: 'POST', url, headers: agent(), payload: { versao: 2 } })).statusCode).toBe(200)
+        expect((await applied()).v).toBe(2)
+        // null limpa a confirmação.
+        expect((await app.inject({ method: 'POST', url, headers: agent(), payload: { versao: null } })).statusCode).toBe(200)
+        expect(await applied()).toEqual({ v: null, has_date: false })
+        for (const payload of [{}, { versao: 0 }, { versao: 1.5 }, { versao: '2' }]) {
+            expect((await app.inject({ method: 'POST', url, headers: agent(), payload })).statusCode, JSON.stringify(payload)).toBe(400)
+        }
+        // Outra arena: 403; inexistente: 404.
+        expect((await app.inject({ method: 'POST', url, headers: agent(otherToken), payload: { versao: 1 } })).statusCode).toBe(403)
+        expect((await app.inject({ method: 'POST', url: `/api/agent/cameras/${randomUUID()}/composition/applied`, headers: agent(), payload: { versao: 1 } })).statusCode).toBe(404)
+        await db.query('DELETE FROM camera_composicao WHERE id_camera=$1', [cameraId])
+    })
+
     // Por último: a rotação desativa o token usado pelos testes anteriores.
     it('ADM gera o token do agente pela rota e desativa os anteriores da arena', async () => {
         const url = `/api/arenas/${arenaId}/agent-token`
