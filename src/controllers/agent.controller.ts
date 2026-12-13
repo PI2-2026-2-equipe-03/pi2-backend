@@ -29,6 +29,10 @@ const frameCompleteSchema = z.object({
 })
 // versao null = o agente está usando o padrão herdado do config.json.
 const appliedSchema = z.object({ versao: z.number().int().min(1).nullable() })
+// Duração real do vídeo em segundos (1 a 120, arredondada); ausente mantém 30 (agentes antigos).
+const completeSchema = z.object({
+  duracao_segundos: z.number().transform(Math.round).pipe(z.number().int().min(1).max(120)).optional(),
+}).nullish()
 const discardSchema = z.object({ reason: z.string().trim().min(1).max(500).optional() }).nullish()
 
 const AGENT_REPLAY_FIELDS = `r.id_replay, r.id_quadra, r.arquivo_url, r.data_geracao::text AS data_geracao,
@@ -198,6 +202,7 @@ export async function agentController(app: FastifyInstance) {
   // Confere o vídeo no R2 e publica o replay. Idempotente para replays já disponíveis.
   app.post('/agent/replays/:id/complete', hidden, async request => {
     const { id } = parse(idParams, request.params)
+    const body = parse(completeSchema, request.body)
     const replay = await loadReplay(app.pg, request, id)
     if (replay.status === 'disponivel') return agentReplayRow(app.pg, id)
     if (replay.status !== 'pendente') throw new HttpError(409, `Replay já está '${replay.status}'`, 'CONFLICT')
@@ -211,7 +216,7 @@ export async function agentController(app: FastifyInstance) {
     const client = await app.pg.connect()
     try {
       await client.query('BEGIN')
-      const updated = await marcarReplayDisponivel(client, id, keys.video)
+      const updated = await marcarReplayDisponivel(client, id, keys.video, body?.duracao_segundos)
       if (!updated) throw new HttpError(409, 'Replay não está mais pendente', 'CONFLICT')
       const cameraId = await activeCameraId(client, replay.courtId)
       await salvarMetadados(client, { replayId: id, cameraId, sizeBytes: video.size, format: 'mp4' })

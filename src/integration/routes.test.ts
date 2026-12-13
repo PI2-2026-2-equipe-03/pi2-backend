@@ -1676,6 +1676,40 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         await db.query('DELETE FROM camera_composicao WHERE id_camera=$1', [cameraId])
     })
 
+    it('complete aceita duracao_segundos opcional (arredondada, 1 a 120) e mantém 30 sem o campo', async () => {
+        const { storage } = await import('../services/storage.js')
+        vi.spyOn(storage, 'exists').mockResolvedValue({ ok: true, size: 1_000_000 })
+        vi.spyOn(storage, 'presignGet').mockResolvedValue('https://r2.test.invalid/assinada')
+        const durationCourtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Duração') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
+        const viewer = await account('espectador-duracao', '85977773333')
+        const publish = async (hoursAgo: number, payload?: unknown) => {
+            const created = await app.inject({ method: 'POST', url: '/api/agent/replays', headers: agent(),
+                payload: { id_quadra: durationCourtId, pressed_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString() } })
+            expect(created.statusCode, created.body).toBe(201)
+            const id = created.json().id_replay as string
+            return { id, response: await app.inject({ method: 'POST', url: `/api/agent/replays/${id}/complete`, headers: agent(), payload: payload as never }) }
+        }
+        const durationOf = async (id: string) => (await app.inject({ url: `/api/replays/${id}`, headers: bearer(viewer.token) })).json().data.duration
+
+        const real = await publish(3, { duracao_segundos: 27 })
+        expect(real.response.statusCode, real.response.body).toBe(200)
+        expect(await durationOf(real.id)).toBe(27)
+        const legacy = await publish(2, {})
+        expect(legacy.response.statusCode).toBe(200)
+        expect(await durationOf(legacy.id)).toBe(30)
+        const rounded = await publish(1, { duracao_segundos: 26.6 })
+        expect(await durationOf(rounded.id)).toBe(27)
+
+        // Fora de 1 a 120 ou de outro tipo: 400, e o replay continua pendente.
+        for (const [index, duracao_segundos] of [0, 121, 0.2, 'x'].entries()) {
+            const created = await app.inject({ method: 'POST', url: '/api/agent/replays', headers: agent(),
+                payload: { id_quadra: durationCourtId, pressed_at: new Date(Date.now() - (10 + index) * 3_600_000).toISOString() } })
+            const bad = await app.inject({ method: 'POST', url: `/api/agent/replays/${created.json().id_replay}/complete`, headers: agent(), payload: { duracao_segundos } })
+            expect(bad.statusCode, String(duracao_segundos)).toBe(400)
+            expect((await db.query('SELECT status FROM replay WHERE id_replay=$1', [created.json().id_replay])).rows[0].status).toBe('pendente')
+        }
+    })
+
     // Por último: a rotação desativa o token usado pelos testes anteriores.
     it('ADM gera o token do agente pela rota e desativa os anteriores da arena', async () => {
         const url = `/api/arenas/${arenaId}/agent-token`

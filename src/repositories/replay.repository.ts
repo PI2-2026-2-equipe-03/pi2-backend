@@ -50,12 +50,14 @@ export async function listarReplaysPendentes(db: Db, limit = 50) {
     } catch (e) { mapDbError(e) }
 }
 
-export async function marcarReplayDisponivel(db: Db, id: string, fileUrl: string) {
+// durationSeconds (opcional): duração real informada pelo agente; ausente mantém a atual (padrão 30).
+export async function marcarReplayDisponivel(db: Db, id: string, fileUrl: string, durationSeconds?: number) {
     try {
         const { rows } = await db.query(
-            `UPDATE replay AS r SET status = 'disponivel', arquivo_url = $2
+            `UPDATE replay AS r SET status = 'disponivel', arquivo_url = $2,
+         duracao_segundos = COALESCE($3::smallint, r.duracao_segundos)
  WHERE r.id_replay = $1 AND r.status = 'pendente' AND r.expira_em > now()
- RETURNING ${COLS}`, [id, fileUrl])
+ RETURNING ${COLS}`, [id, fileUrl, durationSeconds ?? null])
         return rows[0] ?? null
     } catch (e) { mapDbError(e) }
 }
