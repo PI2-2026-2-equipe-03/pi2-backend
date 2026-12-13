@@ -285,6 +285,9 @@ export const loginResponseSchema = z.object({
     user: sessionUserSchema,
 })
 
+// valor com no máximo duas casas decimais (colunas NUMERIC(_, 2))
+const twoDecimals = (value: number) => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001
+
 export const sponsorBodySchema = z.object({
     name: z.string().trim().min(2, 'Informe o nome do patrocinador').max(150),
     imageUrl: z.string().max(500).refine(
@@ -293,10 +296,10 @@ export const sponsorBodySchema = z.object({
         'Informe uma URL HTTP(S) ou caminho /uploads/ válido',
     ),
     duration: z.number().int().positive().max(30),
-    value: z.number().nonnegative().max(99999999.99).refine(
-        value => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001,
-        'Use no máximo duas casas decimais',
-    ),
+    // fração do tamanho máximo da logo no replay (0 < scale <= 1, duas casas); padrão 1
+    scale: z.number().positive('A escala deve ser maior que 0').max(1, 'A escala deve ser no máximo 1')
+        .refine(twoDecimals, 'Use no máximo duas casas decimais').optional(),
+    value: z.number().nonnegative().max(99999999.99).refine(twoDecimals, 'Use no máximo duas casas decimais'),
     courtIds: z.array(id).min(1, 'Selecione ao menos uma quadra').max(100).refine(
         ids => new Set(ids).size === ids.length,
         'Não repita quadras',
@@ -307,6 +310,7 @@ export const sponsorResponseSchema = z.object({
     name: z.string(),
     imageUrl: z.string().nullable(),
     duration: z.number(),
+    scale: z.number(),
     value: z.number(),
     courtIds: z.array(id),
 })

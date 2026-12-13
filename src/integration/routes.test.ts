@@ -480,6 +480,32 @@ expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
         expect((await app.inject({ method: 'POST', url: '/api/sponsors', headers: bearer(user.token), payload })).statusCode).toBe(403)
         expect((await app.inject({ method: 'POST', url: '/api/sponsors', headers: bearer(manager.token), payload: { ...payload, name: 'Invasor', courtIds: ['40000000-0000-0000-0000-000000000001'] } })).statusCode).toBe(403)
     })
+    it('escala do patrocinador: padrão 1, valida o intervalo (0, 1] e pode ser editada', async () => {
+        const base = { imageUrl: 'https://example.com/logo.png', duration: 10, value: 100, courtIds: [courtId] }
+        const post = (payload: object) => app.inject({ method: 'POST', url: '/api/sponsors', headers: bearer(manager.token), payload })
+
+        const plain = await post({ ...base, name: 'Escala Padrão' })
+        expect(plain.statusCode, plain.body).toBe(201)
+        expect(plain.json().scale).toBe(1)
+
+        const scaled = await post({ ...base, name: 'Escala Menor', scale: 0.75 })
+        expect(scaled.statusCode, scaled.body).toBe(201)
+        expect(scaled.json().scale).toBe(0.75)
+
+        for (const scale of [0, -0.5, 1.5, 0.755, '0.5']) {
+            expect((await post({ ...base, name: `Escala Inválida ${scale}`, scale })).statusCode).toBe(400)
+        }
+        expect((await db.query("SELECT 1 FROM patrocinador WHERE nome LIKE 'Escala Inválida%'")).rowCount).toBe(0)
+
+        const url = `/api/sponsors/${scaled.json().id}`
+        const patched = await app.inject({ method: 'PATCH', url, headers: bearer(manager.token), payload: { scale: 0.5 } })
+        expect(patched.statusCode, patched.body).toBe(200)
+        expect(patched.json().scale).toBe(0.5)
+        expect((await app.inject({ method: 'PATCH', url, headers: bearer(manager.token), payload: { scale: 2 } })).statusCode).toBe(400)
+        expect((await app.inject({ url, headers: bearer(manager.token) })).json().scale).toBe(0.5)
+
+        await db.query('DELETE FROM patrocinador WHERE id_patrocinador = ANY($1::uuid[])', [[plain.json().id, scaled.json().id]])
+    })
     it('patrocinador inválido não cria registros parciais', async () => {
         const payload = { name: 'Teste Inválido', imageUrl: 'https://example.com/logo.png', duration: 0, value: -1, courtIds: [courtId] }
         expect((await app.inject({ method: 'POST', url: '/api/sponsors', headers: bearer(manager.token), payload })).statusCode).toBe(400)
@@ -1444,9 +1470,9 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
 
     it('config devolve os patrocinadores de cada quadra para a marca d\'água', async () => {
         const plainCourtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Sem Patrocinio') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
-        const sponsors = (await db.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,valor)
-      SELECT id_gestor, v.nome, v.foto_url, v.duracao, 100 FROM arena,
-             (VALUES ('Zeta Agente','https://cdn.exemplo/zeta.png',10),('Alfa Agente',NULL,30)) v(nome,foto_url,duracao)
+        const sponsors = (await db.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,escala,valor)
+      SELECT id_gestor, v.nome, v.foto_url, v.duracao, v.escala, 100 FROM arena,
+             (VALUES ('Zeta Agente','https://cdn.exemplo/zeta.png',10,0.75),('Alfa Agente',NULL,30,1.00)) v(nome,foto_url,duracao,escala)
        WHERE id_arena=$1 RETURNING id_patrocinador, nome`, [arenaId])).rows
         await db.query(`INSERT INTO quadra_patrocinador(id_quadra,id_patrocinador) SELECT $1, unnest($2::uuid[])`,
             [agentCourtId, sponsors.map(s => s.id_patrocinador)])
@@ -1455,10 +1481,10 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         const response = await app.inject({ url: config, headers: agent() })
         expect(response.statusCode, response.body).toBe(200)
         const courts = response.json().quadras as { id_quadra: string; patrocinadores: unknown[] }[]
-        // Ordem estável por nome; patrocinador sem logo vem com foto_url null.
+        // Ordem estável por nome; patrocinador sem logo vem com foto_url null; escala como número.
         expect(courts.find(q => q.id_quadra === agentCourtId)!.patrocinadores).toEqual([
-            { id_patrocinador: idOf('Alfa Agente'), nome: 'Alfa Agente', foto_url: null, duracao: 30 },
-            { id_patrocinador: idOf('Zeta Agente'), nome: 'Zeta Agente', foto_url: 'https://cdn.exemplo/zeta.png', duracao: 10 },
+            { id_patrocinador: idOf('Alfa Agente'), nome: 'Alfa Agente', foto_url: null, duracao: 30, escala: 1 },
+            { id_patrocinador: idOf('Zeta Agente'), nome: 'Zeta Agente', foto_url: 'https://cdn.exemplo/zeta.png', duracao: 10, escala: 0.75 },
         ])
         expect(courts.find(q => q.id_quadra === plainCourtId)!.patrocinadores).toEqual([])
 

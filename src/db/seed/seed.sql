@@ -208,6 +208,9 @@ VALUES
     ('70000000-0000-0000-0000-000000000010', '10000000-0000-0000-0000-000000000010', 'Farmácia Central', 'https://example.com/logos/farmacia.png', 30, 550.00)
 ON CONFLICT (id_patrocinador) DO NOTHING;
 
+-- Escala de exibição da logo (padrão 1.00): um exemplo menor para o agente
+UPDATE patrocinador SET escala = 0.75 WHERE id_patrocinador = '70000000-0000-0000-0000-000000000003';
+
 
 -- =========================================================
 -- RELACIONAMENTO QUADRA-PATROCINADOR

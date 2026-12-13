@@ -514,10 +514,13 @@ Cadastra um novo patrocinador e permite associá-lo a uma ou mais quadras do ges
   "name": "Empresa Exemplo",
   "imageUrl": "/uploads/patrocinador.png",
   "duration": 10,
+  "scale": 0.75,
   "value": 500.0,
   "courtIds": [3, 4]
 }
 ```
+
+`scale` é opcional: fração do tamanho máximo que a logo ocupa no replay, de `0` (exclusivo) a `1`, com até duas casas decimais. O agente encaixa a logo na caixa máxima sem distorcer e aplica a escala. Sem o campo, vale `1`. Valor fora do intervalo retorna `400`. O mesmo campo vale no `PATCH /sponsors/{id}` e volta em todas as respostas de patrocinador.
 
 ### Saída de sucesso
 
@@ -529,6 +532,7 @@ Status: `201 Created`
   "name": "Empresa Exemplo",
   "imageUrl": "/uploads/patrocinador.png",
   "duration": 10,
+  "scale": 0.75,
   "value": 500.0,
   "courtIds": [3, 4]
 }
@@ -818,14 +822,14 @@ O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`
   "quadras": [
     {
       "id_quadra": "UUID", "nome": "Quadra 1", "camera": { "id_camera": "UUID", "identificador": "1" },
-      "patrocinadores": [{ "id_patrocinador": "UUID", "nome": "Patrocinador X", "foto_url": "https://...", "duracao": 10 }]
+      "patrocinadores": [{ "id_patrocinador": "UUID", "nome": "Patrocinador X", "foto_url": "https://...", "duracao": 10, "escala": 0.75 }]
     },
     { "id_quadra": "UUID", "nome": "Quadra 2", "camera": null, "patrocinadores": [] }
   ]
 }
 ```
 
-`patrocinadores` lista os patrocinadores vinculados à quadra, ordenados por nome, para o agente aplicar os logos como marca d'água no replay. Quadra sem patrocinador devolve `[]`, e patrocinador sem logo vem com `foto_url: null`. `duracao` é o tempo, em segundos (1 a 30), que a logo fica visível no replay.
+`patrocinadores` lista os patrocinadores vinculados à quadra, ordenados por nome, para o agente aplicar os logos como marca d'água no replay. Quadra sem patrocinador devolve `[]`, e patrocinador sem logo vem com `foto_url: null`. `duracao` é o tempo, em segundos (1 a 30), que a logo fica visível no replay, e `escala` é a fração (0 a 1) do tamanho máximo que ela ocupa, mantendo a proporção (padrão `1`).
 
 ### POST /api/agent/replays
 

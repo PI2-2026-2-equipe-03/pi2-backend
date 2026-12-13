@@ -128,7 +128,7 @@ Todas exigem `Authorization: Bearer <token da arena>` e conferem se a quadra ou 
 
 | Rota | Faz | Respostas |
 |---|---|---|
-| `GET /api/agent/arenas/:codigo/config` | Lista as quadras disponíveis da arena com a câmera ativa e os patrocinadores de cada quadra | `200 { arena, quadras[{ id_quadra, nome, camera{ id_camera, identificador }, patrocinadores[{ id_patrocinador, nome, foto_url, duracao }] }] }` |
+| `GET /api/agent/arenas/:codigo/config` | Lista as quadras disponíveis da arena com a câmera ativa e os patrocinadores de cada quadra | `200 { arena, quadras[{ id_quadra, nome, camera{ id_camera, identificador }, patrocinadores[{ id_patrocinador, nome, foto_url, duracao, escala }] }] }` |
 | `POST /api/agent/replays` `{ id_quadra, pressed_at }` | Cria o replay `pendente` com o horário do clique | `201` criado; `200` se já existia para o mesmo clique (idempotente); `400` corpo inválido; `404`; `422` para quadra indisponível, intervalo de 10 s ou `pressed_at` fora do prazo |
 | `POST /api/agent/replays/:id/upload-urls` | Gera as URLs PUT do vídeo e da miniatura | `200 { expira_em_segundos, video{ key,url,method,headers }, thumb{…} }`; `409` se não estiver `pendente` ou se tiver expirado |
 | `POST /api/agent/replays/:id/complete` | Confere o vídeo no R2, marca como `disponivel` e grava `replay_metadado` e `gravacao_log` (sucesso) | `200` (idempotente); `409` se o vídeo ainda não chegou |
