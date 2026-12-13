@@ -1968,3 +1968,80 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         expect((await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: valid })).json().data.version).toBe(1)
     })
 })
+
+describe('B7-02 — URL pública das imagens (seção 9)', () => {
+    let sender: { id: string; token: string }
+    const png = async () => (await import('sharp')).default({ create: { width: 8, height: 8, channels: 3, background: '#336699' } }).png().toBuffer()
+    const upload = async () => {
+        const boundary = '----b702'
+        const body = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`),
+            await png(), Buffer.from(`\r\n--${boundary}--\r\n`),
+        ])
+        return app.inject({ method: 'POST', url: '/api/uploads?context=avatar', headers: { ...bearer(sender.token), 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: body })
+    }
+    beforeAll(async () => { sender = await account('remetente-imagem', '85966660010') })
+    afterAll(() => { vi.restoreAllMocks(); clearS3Env(); delete process.env.S3_PUBLIC_URL })
+
+    it('sem S3_PUBLIC_URL responde 503 STORAGE_UNAVAILABLE; sem nada configurado também', async () => {
+        const unconfigured = await upload()
+        expect(unconfigured.statusCode).toBe(503)
+        Object.assign(process.env, s3Env)
+        delete process.env.S3_PUBLIC_URL
+        const response = await upload()
+        expect(response.statusCode, response.body).toBe(503)
+        expect(response.json().error.code).toBe('STORAGE_UNAVAILABLE')
+    })
+
+    it('com S3_PUBLIC_URL responde 201 e data.url começa pela base pública, não pelo S3_ENDPOINT', async () => {
+        const { S3Client } = await import('@aws-sdk/client-s3')
+        const send = vi.spyOn(S3Client.prototype, 'send').mockResolvedValue({} as never)
+        Object.assign(process.env, s3Env, { S3_PUBLIC_URL: 'https://cdn.exemplo/' })
+        const response = await upload()
+        expect(response.statusCode, response.body).toBe(201)
+        const { url, key } = response.json().data
+        expect(url.startsWith('https://cdn.exemplo/')).toBe(true)
+        expect(url).toBe(`https://cdn.exemplo/${key}`)
+        expect(url).not.toContain(s3Env.S3_ENDPOINT)
+        expect(send).toHaveBeenCalled()
+    })
+
+    it('script de migração troca o prefixo antigo, é idempotente e não toca em outras URLs', async () => {
+        const { migrateImageUrls } = await import('../scripts/migrate-image-urls.js')
+        const old = 'https://r2.test.invalid'
+        const novo = 'https://cdn.exemplo'
+        const gestor = (await db.query('SELECT id_gestor FROM arena WHERE id_arena=$1', [arenaId])).rows[0].id_gestor
+        const arena = (await db.query(`INSERT INTO arena(id_gestor,nome,cidade,endereco,foto_url) VALUES($1,'Arena Img','Fortaleza','Rua 4',$2) RETURNING id_arena`, [gestor, `${old}/images/arenas/a.webp`])).rows[0].id_arena
+        const quadra = (await db.query(`INSERT INTO quadra(id_arena,nome,foto_url) VALUES($1,'Quadra Img',$2) RETURNING id_quadra`, [arena, `${old}/images/courts/b.webp`])).rows[0].id_quadra
+        const sponsor = (await db.query(`INSERT INTO patrocinador(id_gestor,nome,foto_url,duracao,valor) VALUES($1,'Patroc Img',$2,5,1) RETURNING id_patrocinador`, [gestor, `${old}/images/sponsors/c.webp`])).rows[0].id_patrocinador
+        const external = (await db.query(`INSERT INTO quadra(id_arena,nome,foto_url) VALUES($1,'Quadra Externa','https://outro.exemplo/images/x.webp') RETURNING id_quadra`, [arena])).rows[0].id_quadra
+        const lookalike = (await db.query(`INSERT INTO quadra(id_arena,nome,foto_url) VALUES($1,'Quadra Parecida',$2) RETURNING id_quadra`, [arena, `${old}.evil/images/y.webp`])).rows[0].id_quadra
+        await db.query(`UPDATE "user" SET image=$2 WHERE id=$1`, [sender.id, `${old}/images/avatars/${sender.id}/d.webp`])
+        const read = async () => ({
+            arena: (await db.query('SELECT foto_url FROM arena WHERE id_arena=$1', [arena])).rows[0].foto_url,
+            quadra: (await db.query('SELECT foto_url FROM quadra WHERE id_quadra=$1', [quadra])).rows[0].foto_url,
+            sponsor: (await db.query('SELECT foto_url FROM patrocinador WHERE id_patrocinador=$1', [sponsor])).rows[0].foto_url,
+            external: (await db.query('SELECT foto_url FROM quadra WHERE id_quadra=$1', [external])).rows[0].foto_url,
+            lookalike: (await db.query('SELECT foto_url FROM quadra WHERE id_quadra=$1', [lookalike])).rows[0].foto_url,
+            avatar: (await db.query('SELECT image FROM "user" WHERE id=$1', [sender.id])).rows[0].image,
+        })
+
+        const first = await migrateImageUrls(db, `${old}/`, `${novo}/`)
+        expect(first['arena.foto_url']).toBeGreaterThanOrEqual(1)
+        const after = await read()
+        expect(after).toEqual({
+            arena: `${novo}/images/arenas/a.webp`, quadra: `${novo}/images/courts/b.webp`, sponsor: `${novo}/images/sponsors/c.webp`,
+            external: 'https://outro.exemplo/images/x.webp', lookalike: `${old}.evil/images/y.webp`, avatar: `${novo}/images/avatars/${sender.id}/d.webp`,
+        })
+        // Segunda execução: nada muda.
+        const second = await migrateImageUrls(db, old, novo)
+        expect(Object.values(second).every(count => count === 0), JSON.stringify(second)).toBe(true)
+        expect(await read()).toEqual(after)
+
+        // Base nova que começa pelo prefixo antigo (…/bucket): a segunda execução também não reescreve.
+        await db.query('UPDATE quadra SET foto_url=$2 WHERE id_quadra=$1', [quadra, `${old}/images/courts/b.webp`])
+        expect((await migrateImageUrls(db, old, `${old}/bucket`))['quadra.foto_url']).toBe(1)
+        expect((await migrateImageUrls(db, old, `${old}/bucket`))['quadra.foto_url']).toBe(0)
+        expect((await read()).quadra).toBe(`${old}/bucket/images/courts/b.webp`)
+    })
+})
