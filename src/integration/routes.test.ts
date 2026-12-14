@@ -1179,6 +1179,31 @@ expect((await app.inject({
         }
     })
 
+    it('fila de objetos registra a falha com tentativa agendada e conclui na repetição', async () => {
+        const { deleteQueuedObjects } = await import('../services/object-deletion.js')
+        const { storage } = await import('../services/storage.js')
+        const key = 'images/frames/b302-falha.webp'
+        await db.query(`INSERT INTO object_deletion_job(chave_objeto,motivo) VALUES($1,'camera_excluida')
+            ON CONFLICT (chave_objeto) DO UPDATE SET concluido_em=NULL, tentativas=0, proxima_tentativa_em=NULL`, [key])
+        Object.assign(process.env, s3Env)
+        const remove = vi.spyOn(storage, 'remove').mockRejectedValue(new Error('R2 indisponível'))
+        try {
+            await expect(deleteQueuedObjects(db)).rejects.toThrow('exclusões no storage falharam')
+            expect((await db.query(`SELECT tentativas::int AS tentativas, ultimo_erro, concluido_em,
+                proxima_tentativa_em IS NOT NULL AS agendada FROM object_deletion_job WHERE chave_objeto=$1`, [key])).rows[0])
+                .toEqual({ tentativas: 1, ultimo_erro: 'R2 indisponível', concluido_em: null, agendada: true })
+            remove.mockResolvedValue(undefined)
+            await db.query('UPDATE object_deletion_job SET proxima_tentativa_em=NULL WHERE chave_objeto=$1', [key])
+            expect(await deleteQueuedObjects(db)).toMatchObject({ completed: 1, configured: true })
+            expect(remove).toHaveBeenCalledWith(key)
+            expect((await db.query('SELECT 1 FROM object_deletion_job WHERE chave_objeto=$1 AND concluido_em IS NOT NULL', [key])).rowCount).toBe(1)
+        } finally {
+            remove.mockRestore()
+            clearS3Env()
+            await db.query('DELETE FROM object_deletion_job WHERE chave_objeto=$1', [key])
+        }
+    })
+
         ; (process.env.POSTMAN_RUNNER ? it : it.skip)('executa a coleção Postman por HTTP real e grava relatório sem credenciais', async () => {
             const court = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Postman') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
             const replay = (await db.query(`INSERT INTO replay(id_quadra,arquivo_url,data_geracao,hora_geracao,status,criado_em) VALUES($1,'https://example.com/postman-fixture.mp4',CURRENT_DATE,'14:00','disponivel',now()-INTERVAL '1 day') RETURNING id_replay`, [court])).rows[0].id_replay
@@ -1417,6 +1442,52 @@ expect((await app.inject({
             )
             expect(persisted.rowCount).toBe(0)
         })
+
+        it('excluir câmera enfileira o frame do agente e o manual gerenciado, não a URL externa', async () => {
+            process.env.S3_PUBLIC_URL = 'https://cdn.exemplo'
+            const quadraId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra B7-03 Câmera') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
+            const cameras = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'B7-A'),($1,'B7-M'),($1,'B7-E') RETURNING id_camera`, [quadraId])).rows.map(row => row.id_camera)
+            await db.query(`INSERT INTO camera_frame(id_camera,chave_objeto,url_externa,origem,largura,altura,capturado_em) VALUES
+                ($1,$2,NULL,'agente',1920,1080,now()),
+                ($3,NULL,$4,'manual',640,360,now()),
+                ($5,NULL,'https://outro.exemplo/f.jpg','manual',640,360,now())`,
+                [cameras[0], `frames/${arenaId}/${cameras[0]}.jpg`, cameras[1], 'https://cdn.exemplo/images/frames/manual-b703.webp', cameras[2]])
+            const keys = [`frames/${arenaId}/${cameras[0]}.jpg`, 'images/frames/manual-b703.webp', `frames/${arenaId}/${cameras[2]}.jpg`]
+            try {
+                for (const id of cameras) {
+                    expect((await app.inject({ method: 'DELETE', url: `/api/cameras/${id}`, headers: bearer(manager.token) })).statusCode).toBe(200)
+                }
+                expect((await db.query('SELECT chave_objeto, motivo FROM object_deletion_job WHERE chave_objeto = ANY($1) ORDER BY chave_objeto', [keys])).rows).toEqual([
+                    { chave_objeto: `frames/${arenaId}/${cameras[0]}.jpg`, motivo: 'camera_excluida' },
+                    { chave_objeto: 'images/frames/manual-b703.webp', motivo: 'camera_excluida' },
+                ])
+            } finally {
+                delete process.env.S3_PUBLIC_URL
+                await db.query('DELETE FROM object_deletion_job WHERE chave_objeto = ANY($1)', [keys])
+                await db.query('DELETE FROM quadra WHERE id_quadra = $1', [quadraId])
+            }
+        })
+
+        it('excluir quadra enfileira os frames de todas as suas câmeras', async () => {
+            process.env.S3_PUBLIC_URL = 'https://cdn.exemplo'
+            const quadraId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra B7-03 Quadra') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
+            const cameras = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'Q-A'),($1,'Q-B') RETURNING id_camera`, [quadraId])).rows.map(row => row.id_camera)
+            await db.query(`INSERT INTO camera_frame(id_camera,chave_objeto,url_externa,origem,largura,altura,capturado_em) VALUES
+                ($1,$2,NULL,'agente',1920,1080,now()),($3,NULL,$4,'manual',640,360,now())`,
+                [cameras[0], `frames/${arenaId}/${cameras[0]}.jpg`, cameras[1], 'https://cdn.exemplo/images/frames/manual-quadra.webp'])
+            const keys = [`frames/${arenaId}/${cameras[0]}.jpg`, 'images/frames/manual-quadra.webp']
+            try {
+                expect((await app.inject({ method: 'DELETE', url: `/api/courts/${quadraId}`, headers: bearer(manager.token) })).statusCode).toBe(200)
+                expect((await db.query('SELECT chave_objeto, motivo FROM object_deletion_job WHERE chave_objeto = ANY($1) ORDER BY chave_objeto', [keys])).rows).toEqual([
+                    { chave_objeto: `frames/${arenaId}/${cameras[0]}.jpg`, motivo: 'camera_excluida' },
+                    { chave_objeto: 'images/frames/manual-quadra.webp', motivo: 'camera_excluida' },
+                ])
+                expect((await db.query('SELECT 1 FROM quadra WHERE id_quadra=$1', [quadraId])).rowCount).toBe(0)
+            } finally {
+                delete process.env.S3_PUBLIC_URL
+                await db.query('DELETE FROM object_deletion_job WHERE chave_objeto = ANY($1)', [keys])
+            }
+        })
     })
 })
 
@@ -1634,7 +1705,8 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         // Repetir sobrescreve (um frame por câmera); o manual do admin depois substitui o do agente.
         expect((await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: { ...capture, largura: 1280, altura: 720 } })).statusCode).toBe(200)
         expect((await db.query('SELECT largura FROM camera_frame WHERE id_camera=$1', [cameraId])).rows).toEqual([{ largura: 1280 }])
-        await db.query(`UPDATE camera_frame SET chave_objeto=NULL, url_externa='https://cdn.exemplo/m.jpg', origem='manual' WHERE id_camera=$1`, [cameraId])
+        // O manual do admin depois substitui o do agente (antigo: fora da janela de 24 h).
+        await db.query(`UPDATE camera_frame SET chave_objeto=NULL, url_externa='https://cdn.exemplo/m.jpg', origem='manual', capturado_em=now()-INTERVAL '25 hours' WHERE id_camera=$1`, [cameraId])
         expect((await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: capture })).statusCode).toBe(200)
         expect((await db.query('SELECT chave_objeto, url_externa, origem FROM camera_frame WHERE id_camera=$1', [cameraId])).rows)
             .toEqual([{ chave_objeto: key, url_externa: null, origem: 'agente' }])
@@ -1645,6 +1717,37 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         expect(unavailable.statusCode).toBe(503)
         expect(unavailable.json().error.code).toBe('STORAGE_UNAVAILABLE')
         Object.assign(process.env, s3Env)
+    })
+
+    it('frame: agente respeita o manual recente por 24 h e substitui o antigo enfileirando o objeto', async () => {
+        const { storage } = await import('../services/storage.js')
+        vi.spyOn(storage, 'exists').mockResolvedValue({ ok: true, size: 90_000 })
+        const base = `/api/agent/cameras/${cameraId}`
+        const key = `frames/${arenaId}/${cameraId}.jpg`
+        const capture = { largura: 1920, altura: 1080, capturado_em: new Date(Date.now() - 1_000).toISOString() }
+        const frame = async () => (await db.query('SELECT chave_objeto, url_externa, origem FROM camera_frame WHERE id_camera=$1', [cameraId])).rows[0]
+        const queueKey = 'images/frames/manual-recente.webp'
+        process.env.S3_PUBLIC_URL = 'https://cdn.exemplo'
+        try {
+            // Manual recente: o agente não substitui; o objeto gravado por ele fica no bucket (chave fixa, não acumula).
+            await db.query(`UPDATE camera_frame SET chave_objeto=NULL, url_externa=$2, origem='manual', capturado_em=now()-INTERVAL '1 hour' WHERE id_camera=$1`,
+                [cameraId, 'https://cdn.exemplo/images/frames/manual-recente.webp'])
+            const held = await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: capture })
+            expect(held.statusCode, held.body).toBe(200)
+            expect(held.json()).toEqual({ capturado_em: capture.capturado_em, ignorado: true, motivo: 'frame_manual_recente' })
+            expect(await frame()).toEqual({ chave_objeto: null, url_externa: 'https://cdn.exemplo/images/frames/manual-recente.webp', origem: 'manual' })
+
+            // Manual antigo (fora da janela de 24 h, forçado via SQL): o agente substitui e enfileira o objeto do manual.
+            await db.query(`UPDATE camera_frame SET capturado_em=now()-INTERVAL '25 hours' WHERE id_camera=$1`, [cameraId])
+            const done = await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: capture })
+            expect(done.statusCode, done.body).toBe(200)
+            expect(done.json()).toEqual({ capturado_em: capture.capturado_em })
+            expect(await frame()).toEqual({ chave_objeto: key, url_externa: null, origem: 'agente' })
+            expect((await db.query('SELECT motivo FROM object_deletion_job WHERE chave_objeto=$1', [queueKey])).rows).toEqual([{ motivo: 'frame_manual_substituido' }])
+        } finally {
+            delete process.env.S3_PUBLIC_URL
+            await db.query('DELETE FROM object_deletion_job WHERE chave_objeto=$1', [queueKey])
+        }
     })
 
     it('composition/applied grava a versão aplicada, aceita antiga e null e recusa versão maior com 422', async () => {
@@ -1947,6 +2050,29 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         expect(only.json().data.frame.url).toBe('/uploads/f.webp')
     })
 
+    it('trocar o frame manual enfileira o objeto gerenciado substituído e ignora URL externa', async () => {
+        process.env.S3_PUBLIC_URL = 'https://cdn.exemplo'
+        const headers = bearer(adm.token)
+        const cameraId = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'B7-M') RETURNING id_camera`, [comp.courtId])).rows[0].id_camera
+        try {
+            const put = (imageUrl: string) => app.inject({ method: 'PUT', url: url(cameraId, 'frame'), headers, payload: { imageUrl, width: 640, height: 360 } })
+            // Primeiro manual: nada anterior para enfileirar.
+            expect((await put('https://cdn.exemplo/images/frames/primeiro.webp')).statusCode).toBe(200)
+            expect((await db.query('SELECT 1 FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/primeiro.webp'])).rowCount).toBe(0)
+            // Segunda troca: o primeiro sai do bucket.
+            expect((await put('https://cdn.exemplo/images/frames/segundo.webp')).statusCode).toBe(200)
+            expect((await db.query('SELECT motivo FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/primeiro.webp'])).rows).toEqual([{ motivo: 'frame_manual_substituido' }])
+            // URL externa anterior (fora do prefixo gerenciado) não é enfileirada.
+            await db.query(`UPDATE camera_frame SET chave_objeto=NULL, url_externa='https://outro.exemplo/f.jpg' WHERE id_camera=$1`, [cameraId])
+            expect((await put('https://cdn.exemplo/images/frames/terceiro.webp')).statusCode).toBe(200)
+            expect((await db.query('SELECT count(*)::int AS n FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/terceiro.webp'])).rows[0].n).toBe(0)
+        } finally {
+            delete process.env.S3_PUBLIC_URL
+            await db.query(`DELETE FROM object_deletion_job WHERE chave_objeto IN ('images/frames/primeiro.webp','images/frames/segundo.webp')`)
+            await db.query('DELETE FROM camera WHERE id_camera=$1', [cameraId])
+        }
+    })
+
     it('frame do agente sai como URL GET assinada e agentLastSeenAt vem dos agentes ativos', async () => {
         const { storage } = await import('../services/storage.js')
         const sign = vi.spyOn(storage, 'presignGet').mockResolvedValue('https://r2.test.invalid/frames/assinada')
@@ -2008,6 +2134,31 @@ describe('B7-02 — URL pública das imagens (seção 9)', () => {
         expect(url.startsWith('https://cdn.exemplo/')).toBe(true)
         expect(url).toBe(`https://cdn.exemplo/${key}`)
         expect(url).not.toContain(s3Env.S3_ENDPOINT)
+        expect(send).toHaveBeenCalled()
+    })
+
+    it('context=frame grava em images/frames/ e exige CLI ou ADM como a foto de quadra', async () => {
+        const { S3Client } = await import('@aws-sdk/client-s3')
+        const send = vi.spyOn(S3Client.prototype, 'send').mockResolvedValue({} as never)
+        Object.assign(process.env, s3Env, { S3_PUBLIC_URL: 'https://cdn.exemplo/' })
+        const cli = await account('cli-frame', '85966660011')
+        await db.query(`INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco) SELECT id_usuario,'Arena Frame','12345678903','Rua 6' FROM usuario_auth WHERE id_auth=$1`, [cli.id])
+        const boundary = '----b703'
+        const body = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="f.png"\r\nContent-Type: image/png\r\n\r\n`),
+            await png(), Buffer.from(`\r\n--${boundary}--\r\n`),
+        ])
+        const uploadFrame = (headers: Record<string, string>) => app.inject({
+            method: 'POST', url: '/api/uploads?context=frame',
+            headers: { ...headers, 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: body,
+        })
+        // Mesma regra da foto de quadra: atleta não envia.
+        expect((await uploadFrame(bearer(sender.token))).statusCode).toBe(403)
+        const response = await uploadFrame(bearer(cli.token))
+        expect(response.statusCode, response.body).toBe(201)
+        const { url, key } = response.json().data
+        expect(key).toMatch(/^images\/frames\/[0-9a-f-]{36}\.webp$/)
+        expect(url).toBe(`https://cdn.exemplo/${key}`)
         expect(send).toHaveBeenCalled()
     })
 
