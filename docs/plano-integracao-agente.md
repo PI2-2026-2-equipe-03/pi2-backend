@@ -133,7 +133,7 @@ Todas exigem `Authorization: Bearer <token da arena>` e conferem se a quadra ou 
 | `POST /api/agent/replays/:id/upload-urls` | Gera as URLs PUT do vídeo e da miniatura | `200 { expira_em_segundos, video{ key,url,method,headers }, thumb{…} }`; `409` se não estiver `pendente` ou se tiver expirado |
 | `POST /api/agent/replays/:id/complete` `{ duracao_segundos? }` | Confere o vídeo no R2, marca como `disponivel` (com a duração real, 1 a 120 s; ausente = 30) e grava `replay_metadado` e `gravacao_log` (sucesso) | `200` (idempotente); `400` duração inválida; `409` se o vídeo ainda não chegou |
 | `POST /api/agent/cameras/:id/frame-upload-url` | Gera a URL PUT do frame de referência da câmera (`frames/<arena>/<camera>.jpg`, sobrescrito) | `200 { expira_em_segundos, key, url, method, headers }`; `403`; `404`; `503` |
-| `POST /api/agent/cameras/:id/frame/complete` `{ largura, altura, capturado_em }` | Confere o frame no R2 e o registra como o mais recente da câmera | `200 { capturado_em }`; `409` objeto ausente; `422` `capturado_em` no futuro |
+| `POST /api/agent/cameras/:id/frame/complete` `{ largura, altura, capturado_em }` | Confere o frame no R2 e o registra como o mais recente da câmera; preserva um frame manual com menos de 24 h (não substitui) | `200 { capturado_em }`; com manual recente: `200 { capturado_em, ignorado: true, motivo: 'frame_manual_recente' }` (o agente ignora os campos extras); `409` objeto ausente; `422` `capturado_em` no futuro |
 | `POST /api/agent/cameras/:id/composition/applied` `{ versao \| null }` | Confirma a versão da composição em uso (`null` = padrão herdado) | `200`; `422` se `versao` for maior que a atual |
 | `DELETE /api/agent/replays/:id` `{ reason? }` | Descarta o replay `pendente` e grava `gravacao_log` (falha) | `204`; `404` |
 
@@ -157,7 +157,7 @@ admin (front) ──PUT──► backend ◄──GET config (10 min)── agen
 
 1. O administrador grava a composição de uma câmera (`PUT /cameras/:id/composition`, só ADM). Cada gravação incrementa `versao`.
 2. O agente lê `camera.composicao` na configuração (`null` = herda o `config.json`: `aspect_ratio` ou `9:16`), aplica no recorte e confirma com `composition/applied { versao }`. O front mostra "aguardando o agente" até a versão aplicada alcançar a salva.
-3. Para o editor não ficar cego, o agente envia um frame de referência por câmera: `frame-upload-url` → PUT do JPG no R2 → `frame/complete`. O administrador também pode subir um frame manual (`PUT /cameras/:id/frame`); vale o último dos dois.
+3. Para o editor não ficar cego, o agente envia um frame de referência por câmera: `frame-upload-url` → PUT do JPG no R2 → `frame/complete`. O administrador também pode subir um frame manual (`PUT /cameras/:id/frame`); vale o último dos dois. Um frame manual com menos de 24 h é preservado: o `frame/complete` do agente responde `ignorado: true` sem trocar a linha, e o agente retoma no ciclo seguinte. Substituir um frame manual (pelo admin ou pelo agente depois da janela) enfileira o objeto antigo em `object_deletion_job` para exclusão no bucket.
 4. Só a **câmera ativa** da quadra (a primeira por `identificador`) tem a composição aplicada; a de câmera inativa fica guardada.
 5. No `complete` do replay, o agente informa a duração real em `duracao_segundos` (1 a 120). Sem o campo, vale 30.
 

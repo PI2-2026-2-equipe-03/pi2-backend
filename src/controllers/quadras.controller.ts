@@ -9,6 +9,7 @@ import { requireAuth } from "../middlewares/require-auth.js";
 import { requireRole } from "../middlewares/require-role.js";
 import { HttpError, replayParams } from "../http/errors.js";
 import { messageSchema, quadraCreateBodySchema, quadraUpdateBodySchema } from "../schemas/api.js";
+import { enqueueObjectDeletion, managedFrameKey } from "../services/object-deletion.js";
 
 const security: { [key: string]: string[] }[] = [{ bearerAuth: [] }, { cookieAuth: [] }];
 const fotoUrl = z.string().trim().max(500).nullable().optional();
@@ -219,7 +220,26 @@ export async function quadrasController(app: FastifyInstance) {
         if (!found.rowCount) throw new HttpError(404, "Quadra não encontrada");
         if (!found.rows[0].owner && !found.rows[0].admin) throw new HttpError(403, "Você não tem permissão para gerenciar esta quadra");
         if (found.rows[0].has_replays) throw new HttpError(409, "A quadra possui replays. Marque-a como indisponível em vez de excluir", "CONFLICT");
-        await app.pg.query("DELETE FROM quadra WHERE id_quadra = $1", [id]);
+        // Transação: o enfileiramento dos frames e a exclusão ficam atômicos. A leitura vem antes
+        // do DELETE porque camera_frame desaparece no cascade das câmeras.
+        const client = await app.pg.connect();
+        try {
+            await client.query("BEGIN");
+            const frames = await client.query(
+                `SELECT f.chave_objeto, f.url_externa FROM camera_frame f JOIN camera c ON c.id_camera = f.id_camera
+              WHERE c.id_quadra = $1`, [id]);
+            await enqueueObjectDeletion(
+                client,
+                frames.rows.flatMap(row => [row.chave_objeto, managedFrameKey(row.url_externa)]),
+                "camera_excluida");
+            await client.query("DELETE FROM quadra WHERE id_quadra = $1", [id]);
+            await client.query("COMMIT");
+        } catch (error) {
+            await client.query("ROLLBACK");
+            throw error;
+        } finally {
+            client.release();
+        }
         return { message: "Quadra excluída com sucesso" };
     });
 }

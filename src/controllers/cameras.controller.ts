@@ -9,6 +9,7 @@ import {
     data, errorSchema, messageSchema, cameraSchema, camerasQuerySchema,
     cameraCreateBodySchema, cameraUpdateBodySchema,
 } from "../schemas/api.js";
+import { enqueueObjectDeletion, managedFrameKey } from "../services/object-deletion.js";
 
 const security: { [key: string]: string[] }[] = [{ bearerAuth: [] }, { cookieAuth: [] }];
 const status = z.enum(["ativa", "inativa", "manutencao"]);
@@ -108,7 +109,26 @@ export async function camerasController(app: FastifyInstance) {
     }, async request => {
         const { id } = parse(replayParams, request.params);
         await carregar(id, request.authUser!.id);
-        await app.pg.query("DELETE FROM camera WHERE id_camera = $1", [id]);
+        // Transação: o enfileiramento dos frames e a exclusão ficam atômicos. A leitura vem antes
+        // do DELETE porque camera_frame desaparece no cascade.
+        const client = await app.pg.connect();
+        try {
+            await client.query("BEGIN");
+            const frames = await client.query(
+                `SELECT f.chave_objeto, f.url_externa FROM camera_frame f JOIN camera c ON c.id_camera = f.id_camera
+              WHERE c.id_camera = $1`, [id]);
+            await enqueueObjectDeletion(
+                client,
+                frames.rows.flatMap(row => [row.chave_objeto, managedFrameKey(row.url_externa)]),
+                "camera_excluida");
+            await client.query("DELETE FROM camera WHERE id_camera = $1", [id]);
+            await client.query("COMMIT");
+        } catch (error) {
+            await client.query("ROLLBACK");
+            throw error;
+        } finally {
+            client.release();
+        }
         return { message: "Câmera excluída com sucesso" };
     });
 }

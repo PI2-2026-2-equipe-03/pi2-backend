@@ -16,10 +16,11 @@ const FORMATS = new Set(['png', 'jpeg', 'webp'])
 const CONTEXTS = {
     arena: { folder: 'arenas', size: 1600 },
     court: { folder: 'courts', size: 1600 },
+    frame: { folder: 'frames', size: 1600 },
     sponsor: { folder: 'sponsors', size: 800 },
     avatar: { folder: 'avatars', size: 512 },
 } as const
-const querySchema = z.object({ context: z.enum(['arena', 'court', 'sponsor', 'avatar']) }).strict()
+const querySchema = z.object({ context: z.enum(['arena', 'court', 'frame', 'sponsor', 'avatar']) }).strict()
 const uploadResponseSchema = z.object({
     url: z.string(),
     key: z.string(),

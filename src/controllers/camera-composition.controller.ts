@@ -11,6 +11,7 @@ import { requireRole } from "../middlewares/require-role.js";
 import {
     data, errorSchema, messageSchema, cameraCompositionSchema, cameraCompositionBodySchema, cameraFrameBodySchema,
 } from "../schemas/api.js";
+import { enqueueObjectDeletion, managedFrameKey } from "../services/object-deletion.js";
 import { toMediaUrl } from "../services/storage.js";
 
 const security: { [key: string]: string[] }[] = [{ bearerAuth: [] }, { cookieAuth: [] }];
@@ -129,13 +130,35 @@ export async function cameraCompositionController(app: FastifyInstance) {
         const { id } = parse(replayParams, request.params);
         const body = parse(cameraFrameBodySchema, request.body);
         await ensureCamera(id);
-        // Vale o último: o frame manual substitui o do agente (e vice-versa).
-        await app.pg.query(
-            `INSERT INTO camera_frame (id_camera, chave_objeto, url_externa, origem, largura, altura, capturado_em)
-             VALUES ($1, NULL, $2, 'manual', $3, $4, now())
-             ON CONFLICT (id_camera) DO UPDATE SET chave_objeto = NULL, url_externa = EXCLUDED.url_externa, origem = 'manual',
-                    largura = EXCLUDED.largura, altura = EXCLUDED.altura, capturado_em = EXCLUDED.capturado_em`,
-            [id, body.imageUrl, body.width, body.height]);
+        // Transação: trava a linha atual com FOR UPDATE e enfileira o objeto do frame manual
+        // substituído antes do upsert (o DELETE do cascade não se aplica aqui).
+        const client = await app.pg.connect();
+        try {
+            await client.query("BEGIN");
+            const current = await client.query(
+                "SELECT url_externa, origem FROM camera_frame WHERE id_camera = $1 FOR UPDATE", [id]);
+            const previous = current.rows[0];
+            await enqueueObjectDeletion(
+                client,
+                // Vale o último: só o frame manual deixa objeto no bucket ao ser substituído;
+                // o do agente é sobrescrito no ciclo seguinte (chave fixa frames/<arena>/<câmera>.jpg).
+                // reenviar a mesma URL não pode apagar a imagem que continua em uso
+                previous?.origem === "manual" && previous.url_externa !== body.imageUrl
+                    ? [managedFrameKey(previous.url_externa)] : [],
+                "frame_manual_substituido");
+            await client.query(
+                `INSERT INTO camera_frame (id_camera, chave_objeto, url_externa, origem, largura, altura, capturado_em)
+                 VALUES ($1, NULL, $2, 'manual', $3, $4, now())
+                 ON CONFLICT (id_camera) DO UPDATE SET chave_objeto = NULL, url_externa = EXCLUDED.url_externa, origem = 'manual',
+                        largura = EXCLUDED.largura, altura = EXCLUDED.altura, capturado_em = EXCLUDED.capturado_em`,
+                [id, body.imageUrl, body.width, body.height]);
+            await client.query("COMMIT");
+        } catch (error) {
+            await client.query("ROLLBACK");
+            throw error;
+        } finally {
+            client.release();
+        }
         return { data: await loadComposition(app.pg, id) };
     });
 }

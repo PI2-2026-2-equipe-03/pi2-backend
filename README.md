@@ -57,7 +57,7 @@ npm test                  # Testes unitários (src/tests); não precisam de banc
 npm run build             # TypeScript
 TEST_DATABASE_URL=postgresql://usuario@127.0.0.1:5433/postgres npm run test:integration
 npm run test:api          # Testes de API (tests/); exigem a API no ar em API_URL (padrão http://localhost:3000/api)
-npm run db:expire         # Retenção + exclusão das mídias no R2
+npm run db:expire         # Retenção + exclusão de mídias e frames no R2
 ```
 
 A integração requer PostgreSQL local e permissão de criação de banco. Cria e remove seu próprio banco descartável, sem mocks de banco/autenticação. O envio de e-mail é capturado com `vi.spyOn`; as operações do R2 são simuladas (`vi.spyOn`) durante os testes.
@@ -80,11 +80,11 @@ Ao criar o token (R2 → *Manage API tokens*), a Cloudflare exibe uma única vez
 
 Os frames de referência das câmeras (`frames/<arena>/<camera>.jpg`) ficam no mesmo bucket privado e chegam ao editor por URL assinada.
 
-Sem as variáveis `S3_*`, as rotas de upload do agente respondem `503` e a fila de exclusão (`media_deletion_job`) fica pendente até o storage ser configurado.
+Sem as variáveis `S3_*`, as rotas de upload do agente respondem `503` e as filas de exclusão (`media_deletion_job`, dos replays, e `object_deletion_job`, dos frames de referência) ficam pendentes até o storage ser configurado.
 
 #### Imagens públicas: `S3_ENDPOINT` x `S3_PUBLIC_URL`
 
-`POST /uploads` grava capas de arena e quadra, logos de patrocinador e avatares, e devolve a URL que fica no banco (`foto_url`). O navegador e o agente (que baixa as logos) leem essa URL direto. Por isso são dois endereços diferentes:
+`POST /uploads` grava capas de arena e quadra, logos de patrocinador, avatares e frames de referência de câmera (`?context=frame`, gravado em `images/frames/`), e devolve a URL que fica no banco (`foto_url`). O navegador e o agente (que baixa as logos) leem essa URL direto. Por isso são dois endereços diferentes:
 
 | Variável | Para quê | Quem usa | Exemplos |
 |---|---|---|---|
