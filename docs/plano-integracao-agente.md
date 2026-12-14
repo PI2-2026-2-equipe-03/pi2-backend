@@ -128,10 +128,13 @@ Todas exigem `Authorization: Bearer <token da arena>` e conferem se a quadra ou 
 
 | Rota | Faz | Respostas |
 |---|---|---|
-| `GET /api/agent/arenas/:codigo/config` | Lista as quadras disponíveis da arena com a câmera ativa e os patrocinadores de cada quadra | `200 { arena, quadras[{ id_quadra, nome, camera{ id_camera, identificador }, patrocinadores[{ id_patrocinador, nome, foto_url, duracao, escala }] }] }` |
+| `GET /api/agent/arenas/:codigo/config` | Lista as quadras disponíveis da arena com a câmera ativa, a composição dela e os patrocinadores de cada quadra | `200 { arena, quadras[{ id_quadra, nome, camera{ id_camera, identificador, composicao{ versao, proporcao, recorte{ x, y, zoom }, posicao_video, arte_fundo } \| null }, patrocinadores[{ id_patrocinador, nome, foto_url, duracao, escala }] }] }` |
 | `POST /api/agent/replays` `{ id_quadra, pressed_at }` | Cria o replay `pendente` com o horário do clique | `201` criado; `200` se já existia para o mesmo clique (idempotente); `400` corpo inválido; `404`; `422` para quadra indisponível, intervalo de 10 s ou `pressed_at` fora do prazo |
 | `POST /api/agent/replays/:id/upload-urls` | Gera as URLs PUT do vídeo e da miniatura | `200 { expira_em_segundos, video{ key,url,method,headers }, thumb{…} }`; `409` se não estiver `pendente` ou se tiver expirado |
-| `POST /api/agent/replays/:id/complete` | Confere o vídeo no R2, marca como `disponivel` e grava `replay_metadado` e `gravacao_log` (sucesso) | `200` (idempotente); `409` se o vídeo ainda não chegou |
+| `POST /api/agent/replays/:id/complete` `{ duracao_segundos? }` | Confere o vídeo no R2, marca como `disponivel` (com a duração real, 1 a 120 s; ausente = 30) e grava `replay_metadado` e `gravacao_log` (sucesso) | `200` (idempotente); `400` duração inválida; `409` se o vídeo ainda não chegou |
+| `POST /api/agent/cameras/:id/frame-upload-url` | Gera a URL PUT do frame de referência da câmera (`frames/<arena>/<camera>.jpg`, sobrescrito) | `200 { expira_em_segundos, key, url, method, headers }`; `403`; `404`; `503` |
+| `POST /api/agent/cameras/:id/frame/complete` `{ largura, altura, capturado_em }` | Confere o frame no R2 e o registra como o mais recente da câmera | `200 { capturado_em }`; `409` objeto ausente; `422` `capturado_em` no futuro |
+| `POST /api/agent/cameras/:id/composition/applied` `{ versao \| null }` | Confirma a versão da composição em uso (`null` = padrão herdado) | `200`; `422` se `versao` for maior que a atual |
 | `DELETE /api/agent/replays/:id` `{ reason? }` | Descarta o replay `pendente` e grava `gravacao_log` (falha) | `204`; `404` |
 
 Regras de `POST /api/agent/replays`:
@@ -141,6 +144,22 @@ Regras de `POST /api/agent/replays`:
 - Valem as mesmas regras do `POST /replays` do app: quadra existente e disponível, intervalo de 10 s por quadra, cópia dos patrocinadores, `duracao_segundos = 30` e expiração de 168 h a partir do clique.
 
 **Erros e novas tentativas:** os erros seguem o formato padrão da API, `{ "error": { "code", "message" } }`. O agente repete indefinidamente `408`, `409`, `429`, `5xx` e falhas de rede, com espera crescente até 120 s. Os outros `4xx` são definitivos: o replay local vai para `erro` e, se já existir no backend, o agente chama o `DELETE`.
+
+### Composição por câmera e frame de referência
+
+O agente roda na rede da arena, sem porta aberta: nem o front nem o backend falam com ele. Quem **puxa** é o agente, na partida e a cada 10 minutos (`MAINTENANCE_MS`):
+
+```
+admin (front) ──PUT──► backend ◄──GET config (10 min)── agente
+                         ▲                                  │
+                         └──── frame JPG + "apliquei v3" ◄──┘
+```
+
+1. O administrador grava a composição de uma câmera (`PUT /cameras/:id/composition`, só ADM). Cada gravação incrementa `versao`.
+2. O agente lê `camera.composicao` na configuração (`null` = herda o `config.json`: `aspect_ratio` ou `9:16`), aplica no recorte e confirma com `composition/applied { versao }`. O front mostra "aguardando o agente" até a versão aplicada alcançar a salva.
+3. Para o editor não ficar cego, o agente envia um frame de referência por câmera: `frame-upload-url` → PUT do JPG no R2 → `frame/complete`. O administrador também pode subir um frame manual (`PUT /cameras/:id/frame`); vale o último dos dois.
+4. Só a **câmera ativa** da quadra (a primeira por `identificador`) tem a composição aplicada; a de câmera inativa fica guardada.
+5. No `complete` do replay, o agente informa a duração real em `duracao_segundos` (1 a 120). Sem o campo, vale 30.
 
 ## Autenticação do agente
 
@@ -155,7 +174,9 @@ Regras de `POST /api/agent/replays`:
 
 - Padrão de chave: `replays/<id_arena>/<id_quadra>/<AAAA>/<MM>/<DD>/<id_replay>.mp4`, e `.jpg` para a miniatura.
 - `GET /replays/:id` e `/download` convertem a chave em URL temporária.
+- Frames de referência: `frames/<id_arena>/<id_camera>.jpg`, um por câmera, sobrescrito a cada captura. Bucket privado, como os vídeos: o editor recebe URL GET assinada.
 - Variáveis de ambiente do backend: `S3_ENDPOINT`, `S3_REGION=auto`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` e `UPLOAD_URL_TTL_SECONDS=600`.
+- As imagens de `POST /uploads` (capas, logos de patrocinador, avatares) são **públicas**, e o agente as baixa pela URL gravada no banco (`foto_url` do patrocinador). Essa URL usa `S3_PUBLIC_URL`, e não `S3_ENDPOINT`; sem ela, `POST /uploads` responde `503`. Ver o README.
 
 ## Retenção e limpeza
 

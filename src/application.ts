@@ -16,6 +16,7 @@ import betterAuthPlugin from "./plugins/better-auth.js";
 
 import { authController } from "./controllers/auth.controller.js";
 import { camerasController } from "./controllers/cameras.controller.js";
+import { cameraCompositionController } from "./controllers/camera-composition.controller.js";
 import { replaysController } from "./controllers/replays.controller.js";
 import { arenasController } from "./controllers/arenas.controller.js";
 import { quadrasController } from "./controllers/quadras.controller.js";
@@ -79,6 +80,7 @@ await app.register(async api => {
     await api.register(passwordRecoveryController);
     await api.register(accountController);
     await api.register(camerasController);
+    await api.register(cameraCompositionController);
     await api.register(sponsorsController);
     await api.register(agentController);
     await api.register(uploadsController)

@@ -19,6 +19,11 @@ function settings(): Settings | null {
     }
 }
 
+/** Base pública de leitura das imagens (sem barra final), ou null se S3_PUBLIC_URL não estiver definida. */
+export function publicBaseUrl() {
+    return process.env.S3_PUBLIC_URL?.trim().replace(/\/+$/, '') || null
+}
+
 function connect() {
     const s = settings()
     if (!s) throw new Error('Armazenamento não configurado (S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY)')
@@ -48,11 +53,13 @@ export const storage = {
         return settings() !== null
     },
 
+    // Além das credenciais, exige S3_PUBLIC_URL: sem ela a URL devolvida seria inútil no navegador.
     imagesConfigured() {
-        return settings() !== null && Boolean(process.env.S3_ENDPOINT)
+        return settings() !== null && Boolean(publicBaseUrl())
     },
 
     // Bucket público de imagens; cópia opcional no bucket de backup (falha no backup não derruba o upload).
+    // A URL devolvida usa S3_PUBLIC_URL (leitura), e não S3_ENDPOINT (API S3, só escrita).
     async putImage(key: string, body: Buffer, contentType: string) {
         const { client, bucket } = connect()
         const put = (Bucket: string) => client.send(new PutObjectCommand({
@@ -62,7 +69,7 @@ export const storage = {
         await put(bucket)
         const backup = process.env.S3_BACKUP_BUCKET
         if (backup) await put(backup).catch(e => console.warn(`Falha no backup da imagem ${key}: ${(e as Error).message}`))
-        return `${process.env.S3_ENDPOINT!.replace(/\/+$/, '')}/${key}`
+        return `${publicBaseUrl()!}/${key}`
     },
 
     async presignPut(key: string, contentType: string) {
@@ -105,6 +112,11 @@ export function replayObjectKeys(r: { arenaId: string; courtId: string; recordin
     const [year, month, day] = r.recordingDate.split('-')
     const base = `replays/${r.arenaId}/${r.courtId}/${year}/${month}/${day}/${r.replayId}`
     return { video: `${base}.mp4`, thumb: `${base}.jpg` }
+}
+
+/** Chave do frame de referência da câmera: um objeto por câmera, sobrescrito a cada captura. */
+export function frameObjectKey(arenaId: string, cameraId: string) {
+    return `frames/${arenaId}/${cameraId}.jpg`
 }
 
 export function thumbKeyOf(videoKey: string) {

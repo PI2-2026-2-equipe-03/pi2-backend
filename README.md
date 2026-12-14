@@ -78,7 +78,26 @@ As variáveis `S3_*` estão descritas no `.env.example`. As credenciais vêm de 
 
 Ao criar o token (R2 → *Manage API tokens*), a Cloudflare exibe uma única vez o valor do token, o *Access Key ID* e o *Secret Access Key*. A API S3 usa só os dois últimos; o valor do token serve para a API REST da Cloudflare e não é configurado aqui. Restringir o token ao bucket limita o impacto de um vazamento das credenciais.
 
+Os frames de referência das câmeras (`frames/<arena>/<camera>.jpg`) ficam no mesmo bucket privado e chegam ao editor por URL assinada.
+
 Sem as variáveis `S3_*`, as rotas de upload do agente respondem `503` e a fila de exclusão (`media_deletion_job`) fica pendente até o storage ser configurado.
+
+#### Imagens públicas: `S3_ENDPOINT` x `S3_PUBLIC_URL`
+
+`POST /uploads` grava capas de arena e quadra, logos de patrocinador e avatares, e devolve a URL que fica no banco (`foto_url`). O navegador e o agente (que baixa as logos) leem essa URL direto. Por isso são dois endereços diferentes:
+
+| Variável | Para quê | Quem usa | Exemplos |
+|---|---|---|---|
+| `S3_ENDPOINT` | API S3: **escrita** (e URLs assinadas) | só o backend, internamente | `https://<conta>.r2.cloudflarestorage.com`, `http://minio:9000` |
+| `S3_PUBLIC_URL` | Base pública de **leitura** das imagens, já com o bucket quando preciso, sem barra final | navegador e agente | `https://pub-<id>.r2.dev`, `https://imagens.repeteco.app`, `http://localhost:9000/repeteco-dev` (MinIO em dev, pelo host) |
+
+O endpoint S3 do R2 exige assinatura e o host do MinIO só existe na rede do Docker, então a URL devolvida com `S3_ENDPOINT` nunca abre no navegador. Sem `S3_PUBLIC_URL`, `POST /uploads` responde `503 STORAGE_UNAVAILABLE`: melhor falhar cedo do que gravar uma URL inútil. A URL não é assinada (a imagem é pública e `immutable`), e o bucket, ou o domínio público dele, precisa permitir **leitura anônima**: no R2, habilite o acesso público (`r2.dev`) ou ligue um domínio próprio. Isso é configuração do bucket, não do código.
+
+Imagens já gravadas com a URL antiga são corrigidas por um script idempotente (rode uma vez em produção; em dev, o seed resolve). Ele troca o prefixo `S3_ENDPOINT` por `S3_PUBLIC_URL` em `arena.foto_url`, `quadra.foto_url`, `patrocinador.foto_url` e no avatar do usuário, e não mexe em URLs que não começam pelo prefixo antigo:
+
+```bash
+npm run db:migrate-image-urls   # lê DATABASE_URL, S3_ENDPOINT e S3_PUBLIC_URL (.env)
+```
 
 O bucket precisa de uma regra de CORS só se algum navegador fizer upload direto; o agente (Node) não precisa.
 
