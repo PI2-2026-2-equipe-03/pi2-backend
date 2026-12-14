@@ -46,6 +46,7 @@ export const replayListItemSchema = replaySchema.extend({
     courtName: z.string(),
     arenaName: z.string(),
     city: z.string(),
+    thumbnailUrl: z.string().nullable(),
 })
 export const replayDownloadSchema = z.object({
     id,
@@ -400,6 +401,7 @@ export const replayDetailSchema = z.object({
     recordedAt: z.iso.datetime(),
     duration: z.number(),
     videoUrl: z.string(),
+    thumbnailUrl: z.string().nullable(),
     expiresAt: z.iso.datetime(),
 })
 

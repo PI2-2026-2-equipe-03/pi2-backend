@@ -322,11 +322,14 @@ Status: `200 OK`
       "city": "Fortaleza",
       "recordedAt": "2026-09-24T18:30:00Z",
       "duration": 30,
+      "thumbnailUrl": "https://...",
       "expiresAt": "2026-10-01T18:30:00Z"
     }
   ]
 }
 ```
+
+`thumbnailUrl` (também presente em `GET /replays/{id}`) é uma URL temporária da miniatura (JPG), com a mesma validade da URL do vídeo. É `null` para vídeos com URL externa. Como o envio da miniatura pelo agente não é obrigatório, a URL pode responder `404`: o cliente deve ter uma alternativa visual.
 
 ## 6. Consultar replay específico
 
@@ -357,6 +360,7 @@ Status: `200 OK`
   "recordedAt": "2026-09-24T18:30:00Z",
   "duration": 30,
   "videoUrl": "/replays/42/stream",
+  "thumbnailUrl": "https://...",
   "expiresAt": "2026-10-01T18:30:00Z"
 }
 ```

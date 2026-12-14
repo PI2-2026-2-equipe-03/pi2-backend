@@ -140,3 +140,9 @@ export async function toMediaUrl(arquivoUrl: string | null, downloadName?: strin
     if (!storage.isConfigured()) throw new HttpError(503, 'Armazenamento de vídeos indisponível', 'STORAGE_UNAVAILABLE')
     return storage.presignGet(arquivoUrl, downloadName)
 }
+
+/** URL temporária da miniatura, derivada da chave do vídeo; null quando não há objeto no bucket (URL externa). */
+export async function toThumbnailUrl(arquivoUrl: string | null) {
+    const key = toObjectKey(arquivoUrl)
+    return key?.endsWith('.mp4') ? toMediaUrl(thumbKeyOf(key)) : null
+}
