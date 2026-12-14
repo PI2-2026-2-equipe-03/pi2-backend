@@ -24,6 +24,14 @@ describe("managedFrameKey (prefixo images/frames/)", () => {
     expect(managedFrameKey("https://cdn.exemplo/images/frames/")).toBeNull();
   });
 
+  it("devolve null para subpasta, '..', query e fragmento depois do prefixo", () => {
+    process.env.S3_PUBLIC_URL = "https://cdn.exemplo";
+    expect(managedFrameKey("https://cdn.exemplo/images/frames/../courts/x.webp")).toBeNull();
+    expect(managedFrameKey("https://cdn.exemplo/images/frames/sub/x.webp")).toBeNull();
+    expect(managedFrameKey("https://cdn.exemplo/images/frames/x.webp?v=2")).toBeNull();
+    expect(managedFrameKey("https://cdn.exemplo/images/frames/x.webp#a")).toBeNull();
+  });
+
   it("devolve null sem URL, com null e sem S3_PUBLIC_URL (dev sem storage)", () => {
     process.env.S3_PUBLIC_URL = "https://cdn.exemplo";
     expect(managedFrameKey(null)).toBeNull();

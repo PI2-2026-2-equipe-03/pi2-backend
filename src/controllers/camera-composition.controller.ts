@@ -142,7 +142,9 @@ export async function cameraCompositionController(app: FastifyInstance) {
                 client,
                 // Vale o último: só o frame manual deixa objeto no bucket ao ser substituído;
                 // o do agente é sobrescrito no ciclo seguinte (chave fixa frames/<arena>/<câmera>.jpg).
-                previous?.origem === "manual" ? [managedFrameKey(previous.url_externa)] : [],
+                // reenviar a mesma URL não pode apagar a imagem que continua em uso
+                previous?.origem === "manual" && previous.url_externa !== body.imageUrl
+                    ? [managedFrameKey(previous.url_externa)] : [],
                 "frame_manual_substituido");
             await client.query(
                 `INSERT INTO camera_frame (id_camera, chave_objeto, url_externa, origem, largura, altura, capturado_em)

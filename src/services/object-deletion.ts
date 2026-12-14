@@ -38,8 +38,10 @@ export function managedFrameKey(url: string | null | undefined): string | null {
     if (!url || !base) return null
     const prefix = `${base}/images/frames/`
     if (!url.startsWith(prefix)) return null
-    const key = `images/frames/${url.slice(prefix.length)}`
-    return key === 'images/frames/' ? null : key
+    const name = url.slice(prefix.length)
+    // só um nome de arquivo simples, como os que o POST /uploads gera: sem subpasta, "..", query ou fragmento
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || name.includes('..')) return null
+    return `images/frames/${name}`
 }
 
 // Mesmo laço de deleteStoredMedia: um job por vez com FOR UPDATE SKIP LOCKED, até 100 por

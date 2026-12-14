@@ -2066,6 +2066,9 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
             await db.query(`UPDATE camera_frame SET chave_objeto=NULL, url_externa='https://outro.exemplo/f.jpg' WHERE id_camera=$1`, [cameraId])
             expect((await put('https://cdn.exemplo/images/frames/terceiro.webp')).statusCode).toBe(200)
             expect((await db.query('SELECT count(*)::int AS n FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/terceiro.webp'])).rows[0].n).toBe(0)
+            // Reenviar a mesma URL não enfileira a imagem que continua em uso.
+            expect((await put('https://cdn.exemplo/images/frames/terceiro.webp')).statusCode).toBe(200)
+            expect((await db.query('SELECT count(*)::int AS n FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/terceiro.webp'])).rows[0].n).toBe(0)
         } finally {
             delete process.env.S3_PUBLIC_URL
             await db.query(`DELETE FROM object_deletion_job WHERE chave_objeto IN ('images/frames/primeiro.webp','images/frames/segundo.webp')`)
