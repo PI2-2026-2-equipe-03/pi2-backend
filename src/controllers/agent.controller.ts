@@ -10,10 +10,13 @@ import { registrarGravacao } from '../repositories/recording-log.repository.js'
 import { salvarMetadados } from '../repositories/replay-metadata.repository.js'
 import { marcarReplayDisponivel } from '../repositories/replay.repository.js'
 import { createReplay, REPLAY_INTERVAL_SECONDS, type CreatedReplay } from '../services/replay-creation.js'
+import { enqueueObjectDeletion, managedFrameKey } from '../services/object-deletion.js'
 import { frameObjectKey, replayObjectKeys, storage, uploadUrlTtlSeconds } from '../services/storage.js'
 
 const CLOCK_SKEW_MS = 5 * 60_000
 const RETENTION_MS = 168 * 3600_000
+// O frame manual enviado pelo administrador fica visível por 24 h antes de o agente retomar.
+const MANUAL_FRAME_HOLD_HOURS = 24
 const hidden = { schema: { hide: true } }
 
 const idParams = z.object({ id: uuid })
@@ -269,6 +272,7 @@ export async function agentController(app: FastifyInstance) {
   })
 
   // Confere o frame no storage e o registra como o frame mais recente da câmera (vale o último, agente ou manual).
+  // Um frame manual com menos de 24 h é preservado: o administrador enviou à mão para ver algo agora.
   app.post('/agent/cameras/:id/frame/complete', hidden, async request => {
     const { id } = parse(idParams, request.params)
     const body = parse(frameCompleteSchema, request.body)
@@ -281,13 +285,39 @@ export async function agentController(app: FastifyInstance) {
     const key = frameObjectKey(camera.arenaId, camera.id)
     const object = await storage.exists(key)
     if (!object.ok || !object.size) throw new HttpError(409, 'Frame ainda não está no armazenamento', 'CONFLICT')
-    await app.pg.query(
-      `INSERT INTO camera_frame (id_camera, chave_objeto, url_externa, origem, largura, altura, capturado_em)
-       VALUES ($1, $2, NULL, 'agente', $3, $4, $5)
-       ON CONFLICT (id_camera) DO UPDATE SET chave_objeto = EXCLUDED.chave_objeto, url_externa = NULL, origem = 'agente',
-              largura = EXCLUDED.largura, altura = EXCLUDED.altura, capturado_em = EXCLUDED.capturado_em`,
-      [id, key, body.largura, body.altura, capturedAt],
-    )
+
+    const client = await app.pg.connect()
+    try {
+      await client.query('BEGIN')
+      const current = (await client.query(
+        'SELECT url_externa, origem, capturado_em FROM camera_frame WHERE id_camera = $1 FOR UPDATE', [id])).rows[0]
+      const manualRecent = current?.origem === 'manual' && current.url_externa
+        && Date.now() - new Date(current.capturado_em).getTime() < MANUAL_FRAME_HOLD_HOURS * 3_600_000
+      if (manualRecent) {
+        // Não atualiza a linha: o objeto frames/...jpg gravado pelo agente fica no bucket,
+        // porque a chave é fixa e não acumula.
+        await client.query('COMMIT')
+        return { capturado_em: capturedAt.toISOString(), ignorado: true, motivo: 'frame_manual_recente' }
+      }
+      await enqueueObjectDeletion(
+        client,
+        // Só o frame manual deixa objeto no bucket ao ser substituído; o do agente é sobrescrito no ciclo seguinte.
+        current?.origem === 'manual' ? [managedFrameKey(current.url_externa)] : [],
+        'frame_manual_substituido')
+      await client.query(
+        `INSERT INTO camera_frame (id_camera, chave_objeto, url_externa, origem, largura, altura, capturado_em)
+         VALUES ($1, $2, NULL, 'agente', $3, $4, $5)
+         ON CONFLICT (id_camera) DO UPDATE SET chave_objeto = EXCLUDED.chave_objeto, url_externa = NULL, origem = 'agente',
+                largura = EXCLUDED.largura, altura = EXCLUDED.altura, capturado_em = EXCLUDED.capturado_em`,
+        [id, key, body.largura, body.altura, capturedAt],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
     return { capturado_em: capturedAt.toISOString() }
   })
 
