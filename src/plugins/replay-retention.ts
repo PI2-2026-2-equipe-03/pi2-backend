@@ -1,4 +1,5 @@
 import fp from 'fastify-plugin'
+import { deleteQueuedObjects } from '../services/object-deletion.js'
 import { deleteStoredMedia, expireReplays } from '../services/replay-retention.js'
 
 export default fp(async app => {
@@ -15,6 +16,10 @@ export default fp(async app => {
         .then(() => deleteStoredMedia(app.pg))
         .catch(error => {
           app.log.error(error, 'Falha na retenção de mídias; pendências preservadas para nova tentativa')
+        })
+        .then(() => deleteQueuedObjects(app.pg))
+        .catch(error => {
+          app.log.error(error, 'Falha na exclusão de objetos; pendências preservadas para nova tentativa')
         })
         .finally(() => {
           running = undefined
