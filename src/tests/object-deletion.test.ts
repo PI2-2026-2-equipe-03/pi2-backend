@@ -1,42 +1,36 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { managedFrameKey } from "../services/object-deletion.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { deleteQueuedObjects } from "../services/object-deletion.js";
+import { storage } from "../services/storage.js";
 
-const saved = { ...process.env };
+// pg falso: entrega um job e depois a fila vazia
+function fakePool(key: string) {
+  let pending = true;
+  const query = vi.fn(async (sql: string) => {
+    if (!sql.startsWith("SELECT * FROM object_deletion_job")) return { rows: [] };
+    const rows = pending ? [{ chave_objeto: key }] : [];
+    pending = false;
+    return { rows };
+  });
+  return { connect: async () => ({ query, release: () => {} }) } as never;
+}
 
-describe("managedFrameKey (prefixo images/frames/)", () => {
-  beforeEach(() => { delete process.env.S3_PUBLIC_URL; });
-  afterEach(() => { process.env = { ...saved }; });
+describe("deleteQueuedObjects", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
 
-  it("devolve a chave quando a URL vem do prefixo público de frames", () => {
-    process.env.S3_PUBLIC_URL = "https://cdn.exemplo";
-    expect(managedFrameKey("https://cdn.exemplo/images/frames/abc-123.webp")).toBe("images/frames/abc-123.webp");
-    // Barra final da base é normalizada em publicBaseUrl.
-    process.env.S3_PUBLIC_URL = "https://cdn.exemplo/";
-    expect(managedFrameKey("https://cdn.exemplo/images/frames/x.webp")).toBe("images/frames/x.webp");
+  it("apaga só a chave quando o job é de um objeto", async () => {
+    vi.spyOn(storage, "isConfigured").mockReturnValue(true);
+    const list = vi.spyOn(storage, "list");
+    const remove = vi.spyOn(storage, "remove").mockResolvedValue();
+    await expect(deleteQueuedObjects(fakePool("images/frames/a.webp"))).resolves.toMatchObject({ completed: 1 });
+    expect(remove.mock.calls).toEqual([["images/frames/a.webp"]]);
+    expect(list).not.toHaveBeenCalled();
   });
 
-  it("devolve null para foto de quadra, prefixo parecido, host diferente e URL sem base", () => {
-    process.env.S3_PUBLIC_URL = "https://cdn.exemplo";
-    expect(managedFrameKey("https://cdn.exemplo/images/courts/abc-123.webp")).toBeNull();
-    expect(managedFrameKey("https://cdn.exemplo/images/frames-antigo/x.webp")).toBeNull();
-    expect(managedFrameKey("https://outro.exemplo/images/frames/abc-123.webp")).toBeNull();
-    expect(managedFrameKey("images/frames/abc-123.webp")).toBeNull();
-    expect(managedFrameKey("https://cdn.exemplo/images/frames/")).toBeNull();
-  });
-
-  it("devolve null para subpasta, '..', query e fragmento depois do prefixo", () => {
-    process.env.S3_PUBLIC_URL = "https://cdn.exemplo";
-    expect(managedFrameKey("https://cdn.exemplo/images/frames/../courts/x.webp")).toBeNull();
-    expect(managedFrameKey("https://cdn.exemplo/images/frames/sub/x.webp")).toBeNull();
-    expect(managedFrameKey("https://cdn.exemplo/images/frames/x.webp?v=2")).toBeNull();
-    expect(managedFrameKey("https://cdn.exemplo/images/frames/x.webp#a")).toBeNull();
-  });
-
-  it("devolve null sem URL, com null e sem S3_PUBLIC_URL (dev sem storage)", () => {
-    process.env.S3_PUBLIC_URL = "https://cdn.exemplo";
-    expect(managedFrameKey(null)).toBeNull();
-    expect(managedFrameKey(undefined)).toBeNull();
-    delete process.env.S3_PUBLIC_URL;
-    expect(managedFrameKey("https://cdn.exemplo/images/frames/abc-123.webp")).toBeNull();
+  it("apaga todos os objetos quando o job é um prefixo (avatares)", async () => {
+    vi.spyOn(storage, "isConfigured").mockReturnValue(true);
+    vi.spyOn(storage, "list").mockResolvedValue(["images/avatars/u/a.webp", "images/avatars/u/b.webp"]);
+    const remove = vi.spyOn(storage, "remove").mockResolvedValue();
+    await expect(deleteQueuedObjects(fakePool("images/avatars/u/"))).resolves.toMatchObject({ completed: 1 });
+    expect(remove.mock.calls).toEqual([["images/avatars/u/a.webp"], ["images/avatars/u/b.webp"]]);
   });
 });

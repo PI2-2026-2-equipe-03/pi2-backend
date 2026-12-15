@@ -28,7 +28,7 @@ const recoveryToken = (text: string) => { const match = text.match(/token=(\S+)/
 let sendEmail: MockInstance
 const changedNotices = (to: string) => deliveries.filter(message => message.to === to && message.subject.includes('senha foi alterada')).length
 // Credenciais fictícias: as operações do storage são substituídas por vi.spyOn nos testes.
-const s3Env = { S3_ENDPOINT: 'https://r2.test.invalid', S3_BUCKET: 'replays-test', S3_ACCESS_KEY_ID: 'test', S3_SECRET_ACCESS_KEY: 'test' }
+const s3Env = { S3_ENDPOINT: 'https://r2.test.invalid', S3_PRIVATE_BUCKET: 'replays-test', S3_ACCESS_KEY_ID: 'test', S3_SECRET_ACCESS_KEY: 'test' }
 const clearS3Env = () => { for (const key of Object.keys(s3Env)) delete process.env[key] }
 let app: FastifyInstance
 let db: Pool
@@ -1056,6 +1056,9 @@ expect((await app.inject({
         })
         expect(profile.encerrado_em).not.toBeNull()
 
+        // avatares da conta entram na fila de exclusão
+        expect((await db.query('SELECT motivo FROM object_deletion_job WHERE chave_objeto=$1', [`images/avatars/${owner.id}/`])).rows).toEqual([{ motivo: 'conta_encerrada' }])
+
         expect((await db.query('SELECT 1 FROM "user" WHERE id=$1', [owner.id])).rowCount).toBe(0)
         expect((await db.query('SELECT 1 FROM "session" WHERE "userId"=$1', [owner.id])).rowCount).toBe(0)
         expect((await db.query('SELECT 1 FROM usuario_auth WHERE id_auth=$1', [owner.id])).rowCount).toBe(0)
@@ -1443,15 +1446,14 @@ expect((await app.inject({
             expect(persisted.rowCount).toBe(0)
         })
 
-        it('excluir câmera enfileira o frame do agente e o manual gerenciado, não a URL externa', async () => {
-            process.env.S3_PUBLIC_URL = 'https://cdn.exemplo'
+        it('excluir câmera enfileira o frame do agente e o manual, não a URL externa não migrada', async () => {
             const quadraId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra B7-03 Câmera') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
             const cameras = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'B7-A'),($1,'B7-M'),($1,'B7-E') RETURNING id_camera`, [quadraId])).rows.map(row => row.id_camera)
             await db.query(`INSERT INTO camera_frame(id_camera,chave_objeto,url_externa,origem,largura,altura,capturado_em) VALUES
                 ($1,$2,NULL,'agente',1920,1080,now()),
-                ($3,NULL,$4,'manual',640,360,now()),
+                ($3,$4,NULL,'manual',640,360,now()),
                 ($5,NULL,'https://outro.exemplo/f.jpg','manual',640,360,now())`,
-                [cameras[0], `frames/${arenaId}/${cameras[0]}.jpg`, cameras[1], 'https://cdn.exemplo/images/frames/manual-b703.webp', cameras[2]])
+                [cameras[0], `frames/${arenaId}/${cameras[0]}.jpg`, cameras[1], 'images/frames/manual-b703.webp', cameras[2]])
             const keys = [`frames/${arenaId}/${cameras[0]}.jpg`, 'images/frames/manual-b703.webp', `frames/${arenaId}/${cameras[2]}.jpg`]
             try {
                 for (const id of cameras) {
@@ -1462,19 +1464,17 @@ expect((await app.inject({
                     { chave_objeto: 'images/frames/manual-b703.webp', motivo: 'camera_excluida' },
                 ])
             } finally {
-                delete process.env.S3_PUBLIC_URL
                 await db.query('DELETE FROM object_deletion_job WHERE chave_objeto = ANY($1)', [keys])
                 await db.query('DELETE FROM quadra WHERE id_quadra = $1', [quadraId])
             }
         })
 
         it('excluir quadra enfileira os frames de todas as suas câmeras', async () => {
-            process.env.S3_PUBLIC_URL = 'https://cdn.exemplo'
             const quadraId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra B7-03 Quadra') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
             const cameras = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'Q-A'),($1,'Q-B') RETURNING id_camera`, [quadraId])).rows.map(row => row.id_camera)
             await db.query(`INSERT INTO camera_frame(id_camera,chave_objeto,url_externa,origem,largura,altura,capturado_em) VALUES
-                ($1,$2,NULL,'agente',1920,1080,now()),($3,NULL,$4,'manual',640,360,now())`,
-                [cameras[0], `frames/${arenaId}/${cameras[0]}.jpg`, cameras[1], 'https://cdn.exemplo/images/frames/manual-quadra.webp'])
+                ($1,$2,NULL,'agente',1920,1080,now()),($3,$4,NULL,'manual',640,360,now())`,
+                [cameras[0], `frames/${arenaId}/${cameras[0]}.jpg`, cameras[1], 'images/frames/manual-quadra.webp'])
             const keys = [`frames/${arenaId}/${cameras[0]}.jpg`, 'images/frames/manual-quadra.webp']
             try {
                 expect((await app.inject({ method: 'DELETE', url: `/api/courts/${quadraId}`, headers: bearer(manager.token) })).statusCode).toBe(200)
@@ -1484,7 +1484,6 @@ expect((await app.inject({
                 ])
                 expect((await db.query('SELECT 1 FROM quadra WHERE id_quadra=$1', [quadraId])).rowCount).toBe(0)
             } finally {
-                delete process.env.S3_PUBLIC_URL
                 await db.query('DELETE FROM object_deletion_job WHERE chave_objeto = ANY($1)', [keys])
             }
         })
@@ -1735,15 +1734,14 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         const capture = { largura: 1920, altura: 1080, capturado_em: new Date(Date.now() - 1_000).toISOString() }
         const frame = async () => (await db.query('SELECT chave_objeto, url_externa, origem FROM camera_frame WHERE id_camera=$1', [cameraId])).rows[0]
         const queueKey = 'images/frames/manual-recente.webp'
-        process.env.S3_PUBLIC_URL = 'https://cdn.exemplo'
         try {
             // Manual recente: o agente não substitui; o objeto gravado por ele fica no bucket (chave fixa, não acumula).
-            await db.query(`UPDATE camera_frame SET chave_objeto=NULL, url_externa=$2, origem='manual', capturado_em=now()-INTERVAL '1 hour' WHERE id_camera=$1`,
-                [cameraId, 'https://cdn.exemplo/images/frames/manual-recente.webp'])
+            await db.query(`UPDATE camera_frame SET chave_objeto=$2, url_externa=NULL, origem='manual', capturado_em=now()-INTERVAL '1 hour' WHERE id_camera=$1`,
+                [cameraId, queueKey])
             const held = await app.inject({ method: 'POST', url: `${base}/frame/complete`, headers: agent(), payload: capture })
             expect(held.statusCode, held.body).toBe(200)
             expect(held.json()).toEqual({ capturado_em: capture.capturado_em, ignorado: true, motivo: 'frame_manual_recente' })
-            expect(await frame()).toEqual({ chave_objeto: null, url_externa: 'https://cdn.exemplo/images/frames/manual-recente.webp', origem: 'manual' })
+            expect(await frame()).toEqual({ chave_objeto: queueKey, url_externa: null, origem: 'manual' })
 
             // Manual antigo (fora da janela de 24 h, forçado via SQL): o agente substitui e enfileira o objeto do manual.
             await db.query(`UPDATE camera_frame SET capturado_em=now()-INTERVAL '25 hours' WHERE id_camera=$1`, [cameraId])
@@ -1753,7 +1751,6 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
             expect(await frame()).toEqual({ chave_objeto: key, url_externa: null, origem: 'agente' })
             expect((await db.query('SELECT motivo FROM object_deletion_job WHERE chave_objeto=$1', [queueKey])).rows).toEqual([{ motivo: 'frame_manual_substituido' }])
         } finally {
-            delete process.env.S3_PUBLIC_URL
             await db.query('DELETE FROM object_deletion_job WHERE chave_objeto=$1', [queueKey])
         }
     })
@@ -2040,46 +2037,58 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         expect(Object.keys(spec.paths).filter(path => path.startsWith('/api/agent/cameras'))).toEqual([])
     })
 
-    it('PUT /frame grava o frame manual e valida a URL e o tamanho', async () => {
+    it('PUT /frame grava a key do frame manual, devolve URL assinada e valida a entrada', async () => {
+        const { storage } = await import('../services/storage.js')
+        const sign = vi.spyOn(storage, 'presignGet').mockImplementation(async key => `https://r2.test.invalid/${key}?assinatura`)
+        const env = { ...process.env }
+        Object.assign(process.env, s3Env)
         const headers = bearer(adm.token)
-        const response = await app.inject({ method: 'PUT', url: url(comp.cameraId, 'frame'), headers,
-            payload: { imageUrl: 'https://cdn.exemplo/images/f.webp', width: 1920, height: 1080 } })
-        expect(response.statusCode, response.body).toBe(200)
-        expect(response.json().data.frame).toEqual({ url: 'https://cdn.exemplo/images/f.webp', source: 'manual', width: 1920, height: 1080, capturedAt: expect.any(String) })
-        // O frame não altera a versão da composição.
-        expect(response.json().data.version).toBe(3)
-        for (const payload of [
-            { imageUrl: 'ftp://x/y.jpg', width: 10, height: 10 }, { imageUrl: 'https://x/y.jpg', width: 0, height: 10 },
-            { imageUrl: 'https://x/y.jpg', width: 10 }, { imageUrl: 'https://x/y.jpg', width: 10.5, height: 10 },
-        ]) expect((await app.inject({ method: 'PUT', url: url(comp.cameraId, 'frame'), headers, payload })).statusCode, JSON.stringify(payload)).toBe(400)
-        expect((await app.inject({ method: 'PUT', url: url(randomUUID(), 'frame'), headers, payload: { imageUrl: 'https://x/y.jpg', width: 10, height: 10 } })).statusCode).toBe(404)
-        // Frame sem composição própria: a câmera continua herdando, mas o editor já vê o frame.
-        const only = await app.inject({ method: 'PUT', url: url(comp.otherCameraId, 'frame'), headers, payload: { imageUrl: '/uploads/f.webp', width: 640, height: 360 } })
-        expect(only.json().data.frame.url).toBe('/uploads/f.webp')
+        const put = (cameraId: string, payload: object) => app.inject({ method: 'PUT', url: url(cameraId, 'frame'), headers, payload })
+        try {
+            const response = await put(comp.cameraId, { imageKey: 'images/frames/f.webp', width: 1920, height: 1080 })
+            expect(response.statusCode, response.body).toBe(200)
+            expect(response.json().data.frame).toEqual({ url: 'https://r2.test.invalid/images/frames/f.webp?assinatura', source: 'manual', width: 1920, height: 1080, capturedAt: expect.any(String) })
+            // O frame não altera a versão da composição.
+            expect(response.json().data.version).toBe(3)
+            const imageKey = 'images/frames/f.webp'
+            for (const payload of [
+                { imageKey: 'images/courts/f.webp', width: 10, height: 10 }, { imageKey: 'images/frames/../x.webp', width: 10, height: 10 },
+                { imageUrl: 'https://x/y.jpg', width: 10, height: 10 }, { imageKey, width: 0, height: 10 },
+                { imageKey, width: 10 }, { imageKey, width: 10.5, height: 10 },
+            ]) expect((await put(comp.cameraId, payload)).statusCode, JSON.stringify(payload)).toBe(400)
+            expect((await put(randomUUID(), { imageKey, width: 10, height: 10 })).statusCode).toBe(404)
+            // Frame sem composição própria: a câmera continua herdando, mas o editor já vê o frame.
+            const only = await put(comp.otherCameraId, { imageKey: 'images/frames/g.webp', width: 640, height: 360 })
+            expect(only.json().data.frame.source).toBe('manual')
+        } finally {
+            sign.mockRestore()
+            process.env = env
+        }
     })
 
-    it('trocar o frame manual enfileira o objeto gerenciado substituído e ignora URL externa', async () => {
-        process.env.S3_PUBLIC_URL = 'https://cdn.exemplo'
+    it('trocar o frame manual enfileira o objeto substituído', async () => {
+        const { storage } = await import('../services/storage.js')
+        const sign = vi.spyOn(storage, 'presignGet').mockResolvedValue('https://r2.test.invalid/assinada')
+        const env = { ...process.env }
+        Object.assign(process.env, s3Env)
         const headers = bearer(adm.token)
         const cameraId = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'B7-M') RETURNING id_camera`, [comp.courtId])).rows[0].id_camera
+        const queued = async (key: string) => (await db.query('SELECT motivo FROM object_deletion_job WHERE chave_objeto=$1', [key])).rows
         try {
-            const put = (imageUrl: string) => app.inject({ method: 'PUT', url: url(cameraId, 'frame'), headers, payload: { imageUrl, width: 640, height: 360 } })
+            const put = (name: string) => app.inject({ method: 'PUT', url: url(cameraId, 'frame'), headers, payload: { imageKey: `images/frames/${name}.webp`, width: 640, height: 360 } })
             // Primeiro manual: nada anterior para enfileirar.
-            expect((await put('https://cdn.exemplo/images/frames/primeiro.webp')).statusCode).toBe(200)
-            expect((await db.query('SELECT 1 FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/primeiro.webp'])).rowCount).toBe(0)
+            expect((await put('primeiro')).statusCode).toBe(200)
+            expect(await queued('images/frames/primeiro.webp')).toEqual([])
             // Segunda troca: o primeiro sai do bucket.
-            expect((await put('https://cdn.exemplo/images/frames/segundo.webp')).statusCode).toBe(200)
-            expect((await db.query('SELECT motivo FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/primeiro.webp'])).rows).toEqual([{ motivo: 'frame_manual_substituido' }])
-            // URL externa anterior (fora do prefixo gerenciado) não é enfileirada.
-            await db.query(`UPDATE camera_frame SET chave_objeto=NULL, url_externa='https://outro.exemplo/f.jpg' WHERE id_camera=$1`, [cameraId])
-            expect((await put('https://cdn.exemplo/images/frames/terceiro.webp')).statusCode).toBe(200)
-            expect((await db.query('SELECT count(*)::int AS n FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/terceiro.webp'])).rows[0].n).toBe(0)
-            // Reenviar a mesma URL não enfileira a imagem que continua em uso.
-            expect((await put('https://cdn.exemplo/images/frames/terceiro.webp')).statusCode).toBe(200)
-            expect((await db.query('SELECT count(*)::int AS n FROM object_deletion_job WHERE chave_objeto=$1', ['images/frames/terceiro.webp'])).rows[0].n).toBe(0)
+            expect((await put('segundo')).statusCode).toBe(200)
+            expect(await queued('images/frames/primeiro.webp')).toEqual([{ motivo: 'frame_manual_substituido' }])
+            // Reenviar a mesma key não enfileira a imagem que continua em uso.
+            expect((await put('segundo')).statusCode).toBe(200)
+            expect(await queued('images/frames/segundo.webp')).toEqual([])
         } finally {
-            delete process.env.S3_PUBLIC_URL
-            await db.query(`DELETE FROM object_deletion_job WHERE chave_objeto IN ('images/frames/primeiro.webp','images/frames/segundo.webp')`)
+            sign.mockRestore()
+            process.env = env
+            await db.query(`DELETE FROM object_deletion_job WHERE chave_objeto='images/frames/primeiro.webp'`)
             await db.query('DELETE FROM camera WHERE id_camera=$1', [cameraId])
         }
     })
@@ -2123,7 +2132,7 @@ describe('B7-02 — URL pública das imagens (seção 9)', () => {
         return app.inject({ method: 'POST', url: '/api/uploads?context=avatar', headers: { ...bearer(sender.token), 'content-type': `multipart/form-data; boundary=${boundary}` }, payload: body })
     }
     beforeAll(async () => { sender = await account('remetente-imagem', '85966660010') })
-    afterAll(() => { vi.restoreAllMocks(); clearS3Env(); delete process.env.S3_PUBLIC_URL })
+    afterAll(() => { vi.restoreAllMocks(); clearS3Env(); delete process.env.S3_PUBLIC_URL; delete process.env.S3_PUBLIC_BUCKET })
 
     it('sem S3_PUBLIC_URL responde 503 STORAGE_UNAVAILABLE; sem nada configurado também', async () => {
         const unconfigured = await upload()
@@ -2133,12 +2142,15 @@ describe('B7-02 — URL pública das imagens (seção 9)', () => {
         const response = await upload()
         expect(response.statusCode, response.body).toBe(503)
         expect(response.json().error.code).toBe('STORAGE_UNAVAILABLE')
+        // bucket público igual ao privado também é recusado
+        Object.assign(process.env, { S3_PUBLIC_URL: 'https://cdn.exemplo', S3_PUBLIC_BUCKET: s3Env.S3_PRIVATE_BUCKET })
+        expect((await upload()).statusCode).toBe(503)
     })
 
     it('com S3_PUBLIC_URL responde 201 e data.url começa pela base pública, não pelo S3_ENDPOINT', async () => {
         const { S3Client } = await import('@aws-sdk/client-s3')
         const send = vi.spyOn(S3Client.prototype, 'send').mockResolvedValue({} as never)
-        Object.assign(process.env, s3Env, { S3_PUBLIC_URL: 'https://cdn.exemplo/' })
+        Object.assign(process.env, s3Env, { S3_PUBLIC_BUCKET: 'public-test', S3_PUBLIC_URL: 'https://cdn.exemplo/' })
         const response = await upload()
         expect(response.statusCode, response.body).toBe(201)
         const { url, key } = response.json().data
@@ -2151,7 +2163,7 @@ describe('B7-02 — URL pública das imagens (seção 9)', () => {
     it('context=frame grava em images/frames/ e exige CLI ou ADM como a foto de quadra', async () => {
         const { S3Client } = await import('@aws-sdk/client-s3')
         const send = vi.spyOn(S3Client.prototype, 'send').mockResolvedValue({} as never)
-        Object.assign(process.env, s3Env, { S3_PUBLIC_URL: 'https://cdn.exemplo/' })
+        Object.assign(process.env, s3Env, { S3_PUBLIC_BUCKET: 'public-test', S3_PUBLIC_URL: 'https://cdn.exemplo/' })
         const cli = await account('cli-frame', '85966660011')
         await db.query(`INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco) SELECT id_usuario,'Arena Frame','12345678903','Rua 6' FROM usuario_auth WHERE id_auth=$1`, [cli.id])
         const boundary = '----b703'
@@ -2169,8 +2181,28 @@ describe('B7-02 — URL pública das imagens (seção 9)', () => {
         expect(response.statusCode, response.body).toBe(201)
         const { url, key } = response.json().data
         expect(key).toMatch(/^images\/frames\/[0-9a-f-]{36}\.webp$/)
-        expect(url).toBe(`https://cdn.exemplo/${key}`)
+        // frame é privado: URL assinada, fora da base pública
+        expect(url).toContain('X-Amz-Signature')
+        expect(url).not.toContain('cdn.exemplo')
         expect(send).toHaveBeenCalled()
+    })
+
+    it('script de migração converte o frame manual em chave, sem tocar em URL externa', async () => {
+        const { migrateManualFrames } = await import('../scripts/migrate-image-urls.js')
+        const quadra = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Frames') RETURNING id_quadra`, [arenaId])).rows[0].id_quadra
+        const cameras = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'F-1'),($1,'F-2') RETURNING id_camera`, [quadra])).rows.map(row => row.id_camera)
+        await db.query(`INSERT INTO camera_frame(id_camera,url_externa,origem,largura,altura,capturado_em) VALUES
+            ($1,'https://antigo.exemplo/images/frames/a.webp','manual',1,1,now()),($2,'https://outro.exemplo/images/frames/b.webp','manual',1,1,now())`, cameras)
+        try {
+            expect(await migrateManualFrames(db, ['https://antigo.exemplo/'])).toBe(1)
+            expect(await migrateManualFrames(db, ['https://antigo.exemplo'])).toBe(0)
+            expect((await db.query('SELECT chave_objeto, url_externa FROM camera_frame WHERE id_camera = ANY($1) ORDER BY chave_objeto', [cameras])).rows).toEqual([
+                { chave_objeto: 'images/frames/a.webp', url_externa: null },
+                { chave_objeto: null, url_externa: 'https://outro.exemplo/images/frames/b.webp' },
+            ])
+        } finally {
+            await db.query('DELETE FROM quadra WHERE id_quadra=$1', [quadra])
+        }
     })
 
     it('script de migração troca o prefixo antigo, é idempotente e não toca em outras URLs', async () => {

@@ -74,30 +74,45 @@ Recuperação de senha e os avisos por e-mail (boas-vindas, senha alterada e an�
 
 Os vídeos ficam num bucket R2 **privado**. O banco guarda só a chave do objeto (`replays/<arena>/<quadra>/<AAAA>/<MM>/<DD>/<replay>.mp4`), e `GET /replays`, `GET /replays/:id` e `/download` devolvem URLs temporárias.
 
-As variáveis `S3_*` estão descritas no `.env.example`. As credenciais vêm de um token de API do R2 com permissão *Object Read & Write* restrita a este bucket.
+As variáveis `S3_*` estão descritas no `.env.example`. As credenciais vêm de um token de API do R2 com permissão *Object Read & Write* restrita aos buckets privado (`S3_PRIVATE_BUCKET`) e público (`S3_PUBLIC_BUCKET`).
 
-Ao criar o token (R2 → *Manage API tokens*), a Cloudflare exibe uma única vez o valor do token, o *Access Key ID* e o *Secret Access Key*. A API S3 usa só os dois últimos; o valor do token serve para a API REST da Cloudflare e não é configurado aqui. Restringir o token ao bucket limita o impacto de um vazamento das credenciais.
+Ao criar o token (R2 → *Manage API tokens*), a Cloudflare exibe uma única vez o valor do token, o *Access Key ID* e o *Secret Access Key*. A API S3 usa só os dois últimos; o valor do token serve para a API REST da Cloudflare e não é configurado aqui. Restringir o token a esses buckets limita o impacto de um vazamento das credenciais.
 
 Os frames de referência das câmeras (`frames/<arena>/<camera>.jpg`) ficam no mesmo bucket privado e chegam ao editor por URL assinada.
 
 Sem as variáveis `S3_*`, as rotas de upload do agente respondem `503` e as filas de exclusão (`media_deletion_job`, dos replays, e `object_deletion_job`, dos frames de referência) ficam pendentes até o storage ser configurado.
 
-#### Imagens públicas: `S3_ENDPOINT` x `S3_PUBLIC_URL`
+#### Imagens públicas: bucket separado
 
-`POST /uploads` grava capas de arena e quadra, logos de patrocinador, avatares e frames de referência de câmera (`?context=frame`, gravado em `images/frames/`), e devolve a URL que fica no banco (`foto_url`). O navegador e o agente (que baixa as logos) leem essa URL direto. Por isso são dois endereços diferentes:
-
-| Variável | Para quê | Quem usa | Exemplos |
+| Bucket | Variável | Acesso | Conteúdo |
 |---|---|---|---|
-| `S3_ENDPOINT` | API S3: **escrita** (e URLs assinadas) | só o backend, internamente | `https://<conta>.r2.cloudflarestorage.com`, `http://minio:9000` |
-| `S3_PUBLIC_URL` | Base pública de **leitura** das imagens, já com o bucket quando preciso, sem barra final | navegador e agente | `https://pub-<id>.r2.dev`, `https://imagens.repeteco.app`, `http://localhost:9000/repeteco-dev` (MinIO em dev, pelo host) |
+| privado | `S3_PRIVATE_BUCKET` | sem domínio público e sem `r2.dev` | replays, miniaturas e frames de câmera |
+| público | `S3_PUBLIC_BUCKET` | leitura anônima | capas de arena e quadra, logos e avatares |
 
-O endpoint S3 do R2 exige assinatura e o host do MinIO só existe na rede do Docker, então a URL devolvida com `S3_ENDPOINT` nunca abre no navegador. Sem `S3_PUBLIC_URL`, `POST /uploads` responde `503 STORAGE_UNAVAILABLE`: melhor falhar cedo do que gravar uma URL inútil. A URL não é assinada (a imagem é pública e `immutable`), e o bucket, ou o domínio público dele, precisa permitir **leitura anônima**: no R2, habilite o acesso público (`r2.dev`) ou ligue um domínio próprio. Isso é configuração do bucket, não do código.
+> **Nunca habilite acesso público no `S3_PRIVATE_BUCKET`.** No R2 a liberação vale para o bucket inteiro.
 
-Imagens já gravadas com a URL antiga são corrigidas por um script idempotente (rode uma vez em produção; em dev, o seed resolve). Ele troca o prefixo `S3_ENDPOINT` por `S3_PUBLIC_URL` em `arena.foto_url`, `quadra.foto_url`, `patrocinador.foto_url` e no avatar do usuário, e não mexe em URLs que não começam pelo prefixo antigo:
+`POST /uploads` devolve a URL que fica no banco (`foto_url`), lida direto pelo navegador e pelo agente. Por isso há dois endereços:
 
-```bash
-npm run db:migrate-image-urls   # lê DATABASE_URL, S3_ENDPOINT e S3_PUBLIC_URL (.env)
-```
+| Variável | Para quê | Exemplos |
+|---|---|---|
+| `S3_ENDPOINT` | API S3: escrita e URLs assinadas | `https://<conta>.r2.cloudflarestorage.com`, `http://minio:9000` |
+| `S3_PUBLIC_URL` | leitura do bucket público, sem barra final | `https://imagens.repeteco.app`, `http://localhost:9000/repeteco-public` |
+
+Sem `S3_PUBLIC_BUCKET` e `S3_PUBLIC_URL`, ou com o bucket público igual ao privado, o upload de imagens públicas responde `503 STORAGE_UNAVAILABLE`. O frame manual (`?context=frame`) vai para o bucket privado: a resposta traz uma `url` temporária e a `key` a enviar em `PUT /cameras/:id/frame`.
+
+##### Migração de um ambiente que usava um bucket só
+
+1. Crie o bucket público, habilite a leitura anônima e dê ao token acesso a ele.
+2. Copie as imagens públicas (repita para `courts`, `sponsors` e `avatars`):
+   ```bash
+   aws s3 cp s3://<privado>/images/arenas/ s3://<publico>/images/arenas/ --recursive --endpoint-url "$S3_ENDPOINT"
+   ```
+3. Publique o backend com as novas variáveis (e o front, que passa a enviar `imageKey`).
+4. Corrija o banco, informando em `S3_OLD_PUBLIC_URL` a base pública anterior (script idempotente):
+   ```bash
+   S3_OLD_PUBLIC_URL=https://<base-antiga> npm run db:migrate-image-urls
+   ```
+5. Desative o acesso público do bucket privado, confira as imagens e apague dele `images/{arenas,courts,sponsors,avatars}/`. Remova também `images/avatars/` do bucket de backup.
 
 O bucket precisa de uma regra de CORS só se algum navegador fizer upload direto; o agente (Node) não precisa.
 

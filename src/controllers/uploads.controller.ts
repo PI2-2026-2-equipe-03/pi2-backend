@@ -52,7 +52,9 @@ export async function uploadsController(app: FastifyInstance) {
            JOIN perfil p ON p.id_perfil=u.id_perfil WHERE ua.id_auth=$1`, [request.authUser!.id])
             if (!['CLI', 'ADM'].includes(rows[0]?.codigo)) throw new HttpError(403, 'Seu perfil não tem permissão para enviar este tipo de imagem', 'FORBIDDEN')
         }
-        if (!storage.imagesConfigured()) throw new HttpError(503, 'Armazenamento de imagens não configurado', 'STORAGE_UNAVAILABLE')
+        const isFrame = context === 'frame'
+        const available = isFrame ? storage.isConfigured() : storage.imagesConfigured()
+        if (!available) throw new HttpError(503, 'Armazenamento de imagens não configurado', 'STORAGE_UNAVAILABLE')
         if (!request.isMultipart()) throw new HttpError(415, 'Use multipart/form-data', 'UNSUPPORTED_MEDIA_TYPE')
 
         const file = await request.file()
@@ -74,7 +76,9 @@ export async function uploadsController(app: FastifyInstance) {
 
         const prefix = context === 'avatar' ? `images/avatars/${request.authUser!.id}` : `images/${folder}`
         const key = `${prefix}/${randomUUID()}.webp`
-        const url = await storage.putImage(key, output, 'image/webp')
+        const url = isFrame
+            ? await storage.putFrame(key, output, 'image/webp')
+            : await storage.putImage(key, output, 'image/webp')
         return reply.code(201).send({ data: { url, key, contentType: 'image/webp', size: output.length } })
     })
 }

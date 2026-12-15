@@ -11,7 +11,7 @@ import { requireRole } from "../middlewares/require-role.js";
 import {
     data, errorSchema, messageSchema, cameraCompositionSchema, cameraCompositionBodySchema, cameraFrameBodySchema,
 } from "../schemas/api.js";
-import { enqueueObjectDeletion, managedFrameKey } from "../services/object-deletion.js";
+import { enqueueObjectDeletion } from "../services/object-deletion.js";
 import { toMediaUrl } from "../services/storage.js";
 
 const security: { [key: string]: string[] }[] = [{ bearerAuth: [] }, { cookieAuth: [] }];
@@ -45,7 +45,7 @@ export async function loadComposition(db: Db, cameraId: string) {
     const row = rows[0];
     if (!row) throw new HttpError(404, "Câmera não encontrada", "NOT_FOUND");
     const frame = row.origem && {
-        // Frame do agente fica no bucket privado (URL GET assinada); o manual já é uma URL pública.
+        // Frames ficam no bucket privado (URL GET assinada). url_externa só existe em linhas ainda não migradas.
         url: row.chave_objeto ? await toMediaUrl(row.chave_objeto) : row.url_externa,
         source: row.origem === "agente" ? "agent" : "manual",
         width: row.largura, height: row.altura, capturedAt: iso(row.capturado_em),
@@ -124,7 +124,7 @@ export async function cameraCompositionController(app: FastifyInstance) {
 
     r.put("/cameras/:id/frame", {
         ...docOnly, ...pre,
-        schema: { tags: ["cameras"], summary: "Registrar o frame de referência enviado manualmente (URL de POST /uploads)", security,
+        schema: { tags: ["cameras"], summary: "Registrar o frame de referência enviado manualmente (key de POST /uploads)", security,
             params: replayParams, body: cameraFrameBodySchema, response: { 200: data(cameraCompositionSchema), ...erros } },
     }, async request => {
         const { id } = parse(replayParams, request.params);
@@ -136,22 +136,22 @@ export async function cameraCompositionController(app: FastifyInstance) {
         try {
             await client.query("BEGIN");
             const current = await client.query(
-                "SELECT url_externa, origem FROM camera_frame WHERE id_camera = $1 FOR UPDATE", [id]);
+                "SELECT chave_objeto, origem FROM camera_frame WHERE id_camera = $1 FOR UPDATE", [id]);
             const previous = current.rows[0];
             await enqueueObjectDeletion(
                 client,
                 // Vale o último: só o frame manual deixa objeto no bucket ao ser substituído;
                 // o do agente é sobrescrito no ciclo seguinte (chave fixa frames/<arena>/<câmera>.jpg).
-                // reenviar a mesma URL não pode apagar a imagem que continua em uso
-                previous?.origem === "manual" && previous.url_externa !== body.imageUrl
-                    ? [managedFrameKey(previous.url_externa)] : [],
+                // reenviar a mesma key não pode apagar a imagem que continua em uso
+                previous?.origem === "manual" && previous.chave_objeto !== body.imageKey
+                    ? [previous.chave_objeto] : [],
                 "frame_manual_substituido");
             await client.query(
                 `INSERT INTO camera_frame (id_camera, chave_objeto, url_externa, origem, largura, altura, capturado_em)
-                 VALUES ($1, NULL, $2, 'manual', $3, $4, now())
-                 ON CONFLICT (id_camera) DO UPDATE SET chave_objeto = NULL, url_externa = EXCLUDED.url_externa, origem = 'manual',
+                 VALUES ($1, $2, NULL, 'manual', $3, $4, now())
+                 ON CONFLICT (id_camera) DO UPDATE SET chave_objeto = EXCLUDED.chave_objeto, url_externa = NULL, origem = 'manual',
                         largura = EXCLUDED.largura, altura = EXCLUDED.altura, capturado_em = EXCLUDED.capturado_em`,
-                [id, body.imageUrl, body.width, body.height]);
+                [id, body.imageKey, body.width, body.height]);
             await client.query("COMMIT");
         } catch (error) {
             await client.query("ROLLBACK");

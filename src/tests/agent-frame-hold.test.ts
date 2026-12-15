@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { agentController } from "../controllers/agent.controller.js";
@@ -41,20 +41,19 @@ async function criarApp(query: ReturnType<typeof vi.fn>) {
 }
 
 // Ordem das consultas: SELECT da câmera (loadCamera, via app.pg.query), depois as do client da transação.
-function manualRow(ageMs: number, url: string | null) {
-  return { url_externa: url, origem: "manual", capturado_em: new Date(Date.now() - ageMs) };
+function manualRow(ageMs: number, key: string | null) {
+  return { chave_objeto: key, origem: "manual", capturado_em: new Date(Date.now() - ageMs) };
 }
-const agenteRow = { url_externa: null, origem: "agente", capturado_em: new Date(Date.now() - HOUR) };
+const agenteRow = { chave_objeto: KEY, origem: "agente", capturado_em: new Date(Date.now() - HOUR) };
 
 describe("POST /agent/cameras/:id/frame/complete — regra das 24 h do frame manual (pg falso)", () => {
-  beforeEach(() => { process.env.S3_PUBLIC_URL = "https://cdn.exemplo"; });
-  afterEach(() => { delete process.env.S3_PUBLIC_URL; vi.restoreAllMocks(); });
+  afterEach(() => { vi.restoreAllMocks(); });
 
   it("não atualiza a linha e responde ignorado com manual capturado há 23 h 59 min", async () => {
     const query = vi.fn().mockResolvedValue(ok())
       .mockResolvedValueOnce(cameraRow)
       .mockResolvedValueOnce(ok()) // BEGIN
-      .mockResolvedValueOnce(ok([manualRow(23 * HOUR + 59 * 60_000, "https://cdn.exemplo/images/frames/atual.webp")]));
+      .mockResolvedValueOnce(ok([manualRow(23 * HOUR + 59 * 60_000, "images/frames/atual.webp")]));
     const app = await criarApp(query);
     const response = await app.inject({ method: "POST", url: `/agent/cameras/${CAMERA}/frame/complete`, payload: capture(HOUR) });
     expect(response.statusCode, response.body).toBe(200);
@@ -73,7 +72,7 @@ describe("POST /agent/cameras/:id/frame/complete — regra das 24 h do frame man
     const query = vi.fn().mockResolvedValue(ok())
       .mockResolvedValueOnce(cameraRow)
       .mockResolvedValueOnce(ok()) // BEGIN
-      .mockResolvedValueOnce(ok([manualRow(24 * HOUR + 60_000, "https://cdn.exemplo/images/frames/antigo.webp")]));
+      .mockResolvedValueOnce(ok([manualRow(24 * HOUR + 60_000, "images/frames/antigo.webp")]));
     const app = await criarApp(query);
     const response = await app.inject({ method: "POST", url: `/agent/cameras/${CAMERA}/frame/complete`, payload: capture(HOUR) });
     expect(response.statusCode, response.body).toBe(200);
@@ -86,11 +85,11 @@ describe("POST /agent/cameras/:id/frame/complete — regra das 24 h do frame man
     await app.close();
   });
 
-  it("substitui o manual antigo sem enfileirar quando a URL não é de frames gerenciados", async () => {
+  it("substitui o manual antigo sem enfileirar quando o manual não tem chave (URL externa não migrada)", async () => {
     const query = vi.fn().mockResolvedValue(ok())
       .mockResolvedValueOnce(cameraRow)
       .mockResolvedValueOnce(ok()) // BEGIN
-      .mockResolvedValueOnce(ok([manualRow(48 * HOUR, "https://outro.exemplo/f.jpg")]));
+      .mockResolvedValueOnce(ok([manualRow(48 * HOUR, null)]));
     const app = await criarApp(query);
     const response = await app.inject({ method: "POST", url: `/agent/cameras/${CAMERA}/frame/complete`, payload: capture(HOUR) });
     expect(response.statusCode, response.body).toBe(200);

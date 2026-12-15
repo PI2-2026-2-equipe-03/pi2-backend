@@ -769,14 +769,14 @@ Sem linha de composição, a câmera **herda** o padrão do agente (`inherited: 
 }
 ```
 
-`frame.url` do frame do agente é uma URL GET assinada (mesma validade das URLs de vídeo); do frame manual, a URL recebida de `POST /uploads?context=frame`. `agentLastSeenAt` é o maior `ultimo_contato_em` dos agentes ativos da arena da câmera.
+`frame.url` do frame do agente é uma URL GET assinada (mesma validade das URLs de vídeo); o frame manual também (fica no bucket privado). `agentLastSeenAt` é o maior `ultimo_contato_em` dos agentes ativos da arena da câmera.
 
 | Rota | Faz | Respostas |
 |---|---|---|
 | `GET /cameras/{id}/composition` | Devolve a composição (ou os padrões herdados) | `200`; `401`; `403`; `404` |
 | `PUT /cameras/{id}/composition` | **Substitui** a composição inteira e incrementa `version` | `200`; `400`; `401`; `403`; `404`; `409 VERSION_CONFLICT` |
 | `DELETE /cameras/{id}/composition` | Apaga a composição: a câmera volta a herdar (idempotente). Recriar recomeça em `version: 1` | `200 { message }`; `401`; `403`; `404` |
-| `PUT /cameras/{id}/frame` | Registra o frame manual `{ imageUrl, width, height }` (`imageUrl` vem de `POST /uploads?context=frame`). Substituir um frame manual cuja URL é do bucket (`…/images/frames/…`) enfileira o objeto antigo para exclusão. Não altera `version` | `200` (composição); `400`; `401`; `403`; `404` |
+| `PUT /cameras/{id}/frame` | Registra o frame manual `{ imageKey, width, height }` (`imageKey` é a `key` de `POST /uploads?context=frame`). Substituir um frame manual enfileira o objeto antigo para exclusão. Não altera `version` | `200` (composição); `400`; `401`; `403`; `404` |
 
 Corpo do `PUT /cameras/{id}/composition` (todos os campos são obrigatórios, é substituição e não patch):
 
@@ -941,7 +941,7 @@ Erros: `403` câmera de outra arena, `404` câmera inexistente, `503 STORAGE_UNA
 
 ### POST /api/agent/cameras/{id}/frame/complete
 
-Entrada: `{ "largura": 1920, "altura": 1080, "capturado_em": "2026-12-01T10:00:00.000Z" }`. Confere o objeto no armazenamento e registra o frame como o mais recente da câmera (`origem = 'agente'`; vale o último, agente ou upload manual do administrador). Saída (`200`): `{ "capturado_em": "..." }`. Exceção: se o frame atual é manual com menos de 24 h (o administrador enviou para ver algo agora), o agente não o substitui e a resposta traz `{ "capturado_em": "...", "ignorado": true, "motivo": "frame_manual_recente" }` — campos extras que o agente pode ignorar; o objeto dele (`frames/<arena>/<camera>.jpg`, chave fixa) não acumula no bucket. Ao substituir um frame manual, o objeto antigo gerenciado (`…/images/frames/…`) é enfileirado em `object_deletion_job` para exclusão assíncrona. Erros: `400` corpo inválido, `403`, `404`, `409` objeto ainda ausente (o agente repete), `422` `capturado_em` mais de 5 minutos no futuro.
+Entrada: `{ "largura": 1920, "altura": 1080, "capturado_em": "2026-12-01T10:00:00.000Z" }`. Confere o objeto no armazenamento e registra o frame como o mais recente da câmera (`origem = 'agente'`; vale o último, agente ou upload manual do administrador). Saída (`200`): `{ "capturado_em": "..." }`. Exceção: se o frame atual é manual com menos de 24 h (o administrador enviou para ver algo agora), o agente não o substitui e a resposta traz `{ "capturado_em": "...", "ignorado": true, "motivo": "frame_manual_recente" }` — campos extras que o agente pode ignorar; o objeto dele (`frames/<arena>/<camera>.jpg`, chave fixa) não acumula no bucket. Ao substituir um frame manual, o objeto antigo (`images/frames/…`) é enfileirado em `object_deletion_job` para exclusão assíncrona. Erros: `400` corpo inválido, `403`, `404`, `409` objeto ainda ausente (o agente repete), `422` `capturado_em` mais de 5 minutos no futuro.
 
 ### POST /api/agent/cameras/{id}/composition/applied
 

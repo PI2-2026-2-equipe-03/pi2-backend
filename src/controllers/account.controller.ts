@@ -6,6 +6,8 @@ import { HttpError, parse } from '../http/errors.js'
 import { requireAuth } from '../middlewares/require-auth.js'
 import { registrarFalha } from '../services/account-lockout.js'
 import { notify } from '../services/notifications.js'
+import { enqueueObjectDeletion } from '../services/object-deletion.js'
+import { avatarPrefix } from '../services/storage.js'
 import { accountClosedEmail } from '../services/email-templates.js'
 import { docOnly } from '../schemas/doc-only.js'
 import { errorSchema, messageSchema } from '../schemas/api.js'
@@ -223,6 +225,9 @@ export async function accountController(app: FastifyInstance) {
                 'DELETE FROM "user" WHERE id = $1',
                 [authUser.id],
             )
+
+            // na mesma transação: o avatar não fica órfão se o armazenamento falhar agora
+            await enqueueObjectDeletion(client, [avatarPrefix(authUser.id)], 'conta_encerrada')
 
             await client.query('COMMIT')
             transactionOpen = false
