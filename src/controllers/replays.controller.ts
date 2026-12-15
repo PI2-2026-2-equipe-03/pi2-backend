@@ -10,6 +10,7 @@ import {
     replayDownloadSchema, replayFiltersSchema, replayListItemSchema, replaySchema,
 } from '../schemas/api.js'
 import { createReplay, REPLAY_FIELDS as fields, REPLAY_INTERVAL_SECONDS, REPLAY_RECORDED_AT } from '../services/replay-creation.js'
+import { canDeleteReplaySql } from '../services/replay-authorization.js'
 import { toMediaUrl, toThumbnailUrl } from '../services/storage.js'
 
 const createSchema = z.object({ courtId: uuid }).strict()
@@ -85,6 +86,7 @@ export async function replaysController(app: FastifyInstance) {
                 q.nome AS "courtName",
                 a.nome AS "arenaName",
                 a.cidade AS city,
+                ${canDeleteReplaySql('$8')} AS "canDelete",
                 COUNT(*) OVER() AS total
             FROM replay r
             JOIN quadra q ON q.id_quadra = r.id_quadra
@@ -92,7 +94,7 @@ export async function replaysController(app: FastifyInstance) {
             WHERE ${where}
             ORDER BY r.data_geracao DESC, r.hora_geracao DESC, r.id_replay
             LIMIT $6 OFFSET $7
-        `, [...params, limit, offset])
+        `, [...params, limit, offset, request.authUser!.id])
 
         let total = Number(result.rows[0]?.total ?? 0)
 
@@ -156,7 +158,8 @@ export async function replaysController(app: FastifyInstance) {
                 ${REPLAY_RECORDED_AT} AS "recordedAt",
                 r.duracao_segundos AS duration,
                 r.arquivo_url AS "videoUrl",
-                r.expira_em AS "expiresAt"
+                r.expira_em AS "expiresAt",
+                ${canDeleteReplaySql('$2')} AS "canDelete"
             FROM replay r
             JOIN quadra q ON q.id_quadra = r.id_quadra
             JOIN arena a ON a.id_arena = q.id_arena
@@ -164,7 +167,7 @@ export async function replaysController(app: FastifyInstance) {
               AND r.status = 'disponivel'
               AND r.arquivo_url IS NOT NULL
               AND r.expira_em > now()
-        `, [id])
+        `, [id, request.authUser!.id])
 
         if (!result.rowCount) {
             throw new HttpError(404, 'Replay não encontrado ou expirado', 'NOT_FOUND')
@@ -185,6 +188,7 @@ export async function replaysController(app: FastifyInstance) {
                 videoUrl: await toMediaUrl(replay.videoUrl),
                 thumbnailUrl: await toThumbnailUrl(replay.videoUrl),
                 expiresAt: new Date(replay.expiresAt).toISOString(),
+                canDelete: replay.canDelete,
             },
         }
     })
@@ -223,13 +227,12 @@ export async function replaysController(app: FastifyInstance) {
         try {
             await client.query('BEGIN')
             const result = await client.query(`SELECT r.status, r.expira_em,
-        EXISTS(SELECT 1 FROM usuario_auth ua WHERE ua.id_usuario=a.id_gestor AND ua.id_auth=$2) AS owner,
-        EXISTS(SELECT 1 FROM usuario_auth ua JOIN administrador ad ON ad.id_usuario=ua.id_usuario WHERE ua.id_auth=$2) AS admin
+        ${canDeleteReplaySql('$2')} AS "canDelete"
         FROM replay r JOIN quadra q ON q.id_quadra=r.id_quadra JOIN arena a ON a.id_arena=q.id_arena
         WHERE r.id_replay=$1 FOR UPDATE OF r`, [id, request.authUser!.id])
             const replay = result.rows[0]
             if (!replay || replay.status === 'excluido' || new Date(replay.expira_em) <= new Date()) throw new HttpError(404, 'Replay não encontrado ou expirado', 'NOT_FOUND')
-            if (!replay.owner && !replay.admin) throw new HttpError(403, 'Apenas o proprietário da quadra ou um administrador pode excluir o replay', 'FORBIDDEN')
+            if (!replay.canDelete) throw new HttpError(403, 'Apenas o proprietário da quadra ou um administrador pode excluir o replay', 'FORBIDDEN')
             await client.query(`INSERT INTO media_deletion_job(id_replay,arquivo_url,motivo) SELECT id_replay,arquivo_url,$2 FROM replay WHERE id_replay=$1 AND arquivo_url IS NOT NULL ON CONFLICT(id_replay) DO NOTHING`, [id, reason])
             await client.query(`UPDATE replay SET status='excluido', arquivo_url=NULL WHERE id_replay=$1`, [id])
             await client.query(`INSERT INTO replay_auditoria(id_replay,id_auth,motivo) VALUES($1,$2,$3)`, [id, request.authUser!.id, reason])

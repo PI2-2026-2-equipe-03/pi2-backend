@@ -52,3 +52,12 @@ export async function podeBaixarReplay(
 
   return (result.rowCount ?? 0) > 0;
 }
+
+// Regra única de exclusão: gestor da arena do replay ou administrador.
+// Espera o alias `a` (arena) na consulta; `authParam` é o placeholder do id_auth (ex.: '$2').
+export function canDeleteReplaySql(authParam: string): string {
+  return `(
+    EXISTS(SELECT 1 FROM usuario_auth ua WHERE ua.id_usuario = a.id_gestor AND ua.id_auth = ${authParam})
+    OR EXISTS(SELECT 1 FROM usuario_auth ua JOIN administrador ad ON ad.id_usuario = ua.id_usuario WHERE ua.id_auth = ${authParam})
+  )`
+}
