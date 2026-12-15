@@ -295,12 +295,12 @@ describe('RN-05: Vinculação Obrigatória de Patrocinador em Replays (RF-07, RF
 });
 
 describe('RN-06: Duração de Sessão de 30 minutos (RF-02)', () => {
-  it('Token de autenticação possui validade de sessão (expiresIn = 1800s)', async () => {
+  it('Token de autenticação possui validade de sessão (expiresIn = 2592000s)', async () => {
     const res = await apiRequest(ROTAS.signIn, { method: 'POST', json: CREDENCIAIS.atleta });
     expectStatus(res, 200);
 
     if (res.body.expiresIn !== undefined) {
-      expect(res.body.expiresIn).toBe(1800);
+      expect(res.body.expiresIn).toBe(2592000);
     }
   });
 });

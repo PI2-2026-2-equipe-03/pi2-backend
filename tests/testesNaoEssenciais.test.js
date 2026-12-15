@@ -282,7 +282,7 @@ describe('Suíte 4: Recuperação e Redefinição de Senha (RF-11)', () => {
     const res = await apiRequest(ROTAS.resetPassword, {
       method: 'POST',
       json: {
-        token: 'token-teste-simulado-123',
+        token: '00000000-0000-0000-0000-000000000000.123456',
         password: 'NovaSenhaForte@123',
         passwordConfirmation: 'OutraSenhaCompletamenteDiferente@123',
       },
@@ -294,7 +294,7 @@ describe('Suíte 4: Recuperação e Redefinição de Senha (RF-11)', () => {
     const res = await apiRequest(ROTAS.resetPassword, {
       method: 'POST',
       json: {
-        token: 'token-invalido-ou-expirado-999',
+        token: '00000000-0000-0000-0000-000000000000.123456',
         password: 'NovaSenhaForte@123',
         passwordConfirmation: 'NovaSenhaForte@123',
       },
@@ -319,7 +319,7 @@ describe('Suíte 5: Gestão de Câmeras e Quadras (RF-14, RF-15, RF-16, RF-17)',
     }
 
     expectStatus(res, [200, 201]);
-    quadraCriadaId = res.body.id || res.body.id_quadra;
+    quadraCriadaId = res.body.data.id || res.body.data.id_quadra;
     if (quadraCriadaId) criados.quadras.push(quadraCriadaId);
   });
 
@@ -332,7 +332,7 @@ describe('Suíte 5: Gestão de Câmeras e Quadras (RF-14, RF-15, RF-16, RF-17)',
     const res = await apiRequest(ROTAS.cameras, { method: 'POST', json: payload }, cookies.gestor);
     expectStatus(res, [200, 201, 404]); // 404 tolerado caso módulo de câmeras esteja em branch de hardware
     if ([200, 201].includes(res.status)) {
-      cameraCriadaId = res.body.id || res.body.id_camera;
+      cameraCriadaId = res.body.data.id || res.body.data.id_camera;
       if (cameraCriadaId) criados.cameras.push(cameraCriadaId);
     }
   });
