@@ -10,7 +10,7 @@ import { registrarGravacao } from '../repositories/recording-log.repository.js'
 import { salvarMetadados } from '../repositories/replay-metadata.repository.js'
 import { marcarReplayDisponivel } from '../repositories/replay.repository.js'
 import { createReplay, REPLAY_INTERVAL_SECONDS, type CreatedReplay } from '../services/replay-creation.js'
-import { enqueueObjectDeletion, managedFrameKey } from '../services/object-deletion.js'
+import { enqueueObjectDeletion } from '../services/object-deletion.js'
 import { frameObjectKey, replayObjectKeys, storage, uploadUrlTtlSeconds } from '../services/storage.js'
 
 const CLOCK_SKEW_MS = 5 * 60_000
@@ -290,8 +290,8 @@ export async function agentController(app: FastifyInstance) {
     try {
       await client.query('BEGIN')
       const current = (await client.query(
-        'SELECT url_externa, origem, capturado_em FROM camera_frame WHERE id_camera = $1 FOR UPDATE', [id])).rows[0]
-      const manualRecent = current?.origem === 'manual' && current.url_externa
+        'SELECT chave_objeto, origem, capturado_em FROM camera_frame WHERE id_camera = $1 FOR UPDATE', [id])).rows[0]
+      const manualRecent = current?.origem === 'manual'
         && Date.now() - new Date(current.capturado_em).getTime() < MANUAL_FRAME_HOLD_HOURS * 3_600_000
       if (manualRecent) {
         // Não atualiza a linha: o objeto frames/...jpg gravado pelo agente fica no bucket,
@@ -302,7 +302,7 @@ export async function agentController(app: FastifyInstance) {
       await enqueueObjectDeletion(
         client,
         // Só o frame manual deixa objeto no bucket ao ser substituído; o do agente é sobrescrito no ciclo seguinte.
-        current?.origem === 'manual' ? [managedFrameKey(current.url_externa)] : [],
+        current?.origem === 'manual' ? [current.chave_objeto] : [],
         'frame_manual_substituido')
       await client.query(
         `INSERT INTO camera_frame (id_camera, chave_objeto, url_externa, origem, largura, altura, capturado_em)

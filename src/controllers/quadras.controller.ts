@@ -9,7 +9,7 @@ import { requireAuth } from "../middlewares/require-auth.js";
 import { requireRole } from "../middlewares/require-role.js";
 import { HttpError, replayParams } from "../http/errors.js";
 import { messageSchema, quadraCreateBodySchema, quadraUpdateBodySchema } from "../schemas/api.js";
-import { enqueueObjectDeletion, managedFrameKey } from "../services/object-deletion.js";
+import { enqueueObjectDeletion } from "../services/object-deletion.js";
 
 const security: { [key: string]: string[] }[] = [{ bearerAuth: [] }, { cookieAuth: [] }];
 const fotoUrl = z.string().trim().max(500).nullable().optional();
@@ -226,11 +226,11 @@ export async function quadrasController(app: FastifyInstance) {
         try {
             await client.query("BEGIN");
             const frames = await client.query(
-                `SELECT f.chave_objeto, f.url_externa FROM camera_frame f JOIN camera c ON c.id_camera = f.id_camera
+                `SELECT f.chave_objeto FROM camera_frame f JOIN camera c ON c.id_camera = f.id_camera
               WHERE c.id_quadra = $1`, [id]);
             await enqueueObjectDeletion(
                 client,
-                frames.rows.flatMap(row => [row.chave_objeto, managedFrameKey(row.url_externa)]),
+                frames.rows.map(row => row.chave_objeto),
                 "camera_excluida");
             await client.query("DELETE FROM quadra WHERE id_quadra = $1", [id]);
             await client.query("COMMIT");

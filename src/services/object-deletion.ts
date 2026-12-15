@@ -1,12 +1,12 @@
-// Fila de exclusão de objetos do bucket que não pertencem a replays (frames de referência).
+// Fila de exclusão de objetos que não pertencem a replays (frames de referência e avatares).
 // O enfileiramento acontece na transação da rota: uma falha do bucket não perde o objeto
 // nem quebra a rota — o processamento assíncrono tenta de novo com backoff exponencial.
 import type { Pool } from 'pg'
 import type { Db } from '../repositories/errors.js'
-import { publicBaseUrl, storage } from './storage.js'
+import { storage } from './storage.js'
 
 /** Motivos aceitos pela fila (coluna object_deletion_job.motivo). */
-export type ObjectDeletionReason = 'camera_excluida' | 'frame_manual_substituido'
+export type ObjectDeletionReason = 'camera_excluida' | 'frame_manual_substituido' | 'conta_encerrada'
 
 // Enfileirar sempre com ON CONFLICT: uma chave reaproveitada (o frame do agente de uma câmera
 // recriada com o mesmo id) volta para a fila em vez de ficar concluída.
@@ -26,22 +26,6 @@ export async function enqueueObjectDeletion(
         if (!key) continue
         await client.query(ENQUEUE_SQL, [key, motivo])
     }
-}
-
-/**
- * Chave do objeto no bucket a partir da URL pública de um frame manual.
- * Só confia no prefixo images/frames/: em qualquer outro caso devolve null,
- * porque images/courts/ pode ser a foto da quadra em uso.
- */
-export function managedFrameKey(url: string | null | undefined): string | null {
-    const base = publicBaseUrl()
-    if (!url || !base) return null
-    const prefix = `${base}/images/frames/`
-    if (!url.startsWith(prefix)) return null
-    const name = url.slice(prefix.length)
-    // só um nome de arquivo simples, como os que o POST /uploads gera: sem subpasta, "..", query ou fragmento
-    if (!/^[A-Za-z0-9._-]+$/.test(name) || name.includes('..')) return null
-    return `images/frames/${name}`
 }
 
 // Mesmo laço de deleteStoredMedia: um job por vez com FOR UPDATE SKIP LOCKED, até 100 por
@@ -65,7 +49,9 @@ export async function deleteQueuedObjects(pool: Pool) {
         WHERE concluido_em IS NULL AND (proxima_tentativa_em IS NULL OR proxima_tentativa_em <= now())
         ORDER BY criado_em,chave_objeto LIMIT 1 FOR UPDATE SKIP LOCKED`)).rows[0]
             if (!job) { await client.query('COMMIT'); break }
-            await storage.remove(job.chave_objeto)
+            // chave terminada em "/" é um prefixo (avatares de conta encerrada)
+            const keys = job.chave_objeto.endsWith('/') ? await storage.list(job.chave_objeto) : [job.chave_objeto]
+            for (const key of keys) await storage.remove(key)
             await client.query('UPDATE object_deletion_job SET concluido_em=now() WHERE chave_objeto=$1', [job.chave_objeto])
             await client.query('COMMIT')
             completed++

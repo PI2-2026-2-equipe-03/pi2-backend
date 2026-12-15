@@ -175,8 +175,8 @@ admin (front) ──PUT──► backend ◄──GET config (10 min)── agen
 - Padrão de chave: `replays/<id_arena>/<id_quadra>/<AAAA>/<MM>/<DD>/<id_replay>.mp4`, e `.jpg` para a miniatura.
 - `GET /replays/:id` e `/download` convertem a chave em URL temporária.
 - Frames de referência: `frames/<id_arena>/<id_camera>.jpg`, um por câmera, sobrescrito a cada captura. Bucket privado, como os vídeos: o editor recebe URL GET assinada.
-- Variáveis de ambiente do backend: `S3_ENDPOINT`, `S3_REGION=auto`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` e `UPLOAD_URL_TTL_SECONDS=600`.
-- As imagens de `POST /uploads` (capas, logos de patrocinador, avatares) são **públicas**, e o agente as baixa pela URL gravada no banco (`foto_url` do patrocinador). Essa URL usa `S3_PUBLIC_URL`, e não `S3_ENDPOINT`; sem ela, `POST /uploads` responde `503`. Ver o README.
+- Variáveis de ambiente do backend: `S3_ENDPOINT`, `S3_REGION=auto`, `S3_PRIVATE_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` e `UPLOAD_URL_TTL_SECONDS=600`.
+- As capas, logos e avatares de `POST /uploads` são **públicas** e ficam em `S3_PUBLIC_BUCKET`; o agente as baixa pela URL gravada no banco (`foto_url`), montada com `S3_PUBLIC_URL`. Frames ficam no `S3_PRIVATE_BUCKET`, privado. Ver o README.
 
 ## Retenção e limpeza
 

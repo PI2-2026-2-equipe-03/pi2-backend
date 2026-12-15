@@ -464,7 +464,7 @@ A autenticação e a autorização das rotas devem utilizar os mecanismos existe
 
 O Cloudflare R2 é utilizado para armazenamento de mídias dos replays.
 
-O bucket deve permanecer privado. O banco de dados armazena a chave do objeto, e não o arquivo de vídeo diretamente.
+O bucket das mídias (`S3_PRIVATE_BUCKET`) deve permanecer privado; capas, logos e avatares ficam em um bucket público separado (`S3_PUBLIC_BUCKET`). O banco de dados armazena a chave do objeto, e não o arquivo de vídeo diretamente.
 
 A estrutura de chave utilizada é:
 
@@ -478,7 +478,7 @@ As principais variáveis de configuração são:
 
  `S3_ENDPOINT`
  `S3_REGION`
- `S3_BUCKET`
+ `S3_PRIVATE_BUCKET`
  `S3_ACCESS_KEY_ID`
  `S3_SECRET_ACCESS_KEY`
  `UPLOAD_URL_TTL_SECONDS`
@@ -488,7 +488,7 @@ Os valores padrão de validade são 600 segundos para upload e 3600 segundos par
 
 A integração utiliza Access Key ID e Secret Access Key do R2. O token geral da Cloudflare não substitui essas credenciais.
 
-As credenciais devem possuir permissões de leitura e escrita de objetos limitadas ao bucket utilizado pelo projeto.
+As credenciais devem possuir permissões de leitura e escrita de objetos limitadas aos buckets utilizados pelo projeto.
 
 Sem as variáveis necessárias, o upload realizado pelo agente pode retornar HTTP 503, e os trabalhos de exclusão de mídia podem permanecer pendentes.
 

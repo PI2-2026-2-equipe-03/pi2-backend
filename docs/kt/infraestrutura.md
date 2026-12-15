@@ -116,7 +116,9 @@ As variáveis são utilizadas pela aplicação, pelo Docker Compose ou pelos scr
 | `MAILPIT_UI_PORT` | Porta da interface web do Mailpit. | Desenvolvimento; padrão `8025`. |
 | `S3_ENDPOINT` | Endpoint do armazenamento compatível com S3, utilizado pelo Cloudflare R2. | Necessário para habilitar o armazenamento. |
 | `S3_REGION` | Região do armazenamento S3. | Opcional; padrão `auto`. |
-| `S3_BUCKET` | Bucket principal de armazenamento. | Necessário para habilitar o armazenamento. |
+| `S3_PRIVATE_BUCKET` | Bucket privado: replays, miniaturas e frames. | Necessário para habilitar o armazenamento. |
+| `S3_PUBLIC_BUCKET` | Bucket público: capas, logos e avatares. Diferente de `S3_PRIVATE_BUCKET`. | Necessário para o upload de imagens públicas. |
+| `S3_PUBLIC_URL` | Base de leitura do bucket público. | Necessário para o upload de imagens públicas. |
 | `S3_ACCESS_KEY_ID` | Identificador da chave de acesso S3. | Necessário para habilitar o armazenamento. |
 | `S3_SECRET_ACCESS_KEY` | Segredo da chave de acesso S3. | Necessário para habilitar o armazenamento. |
 | `S3_BACKUP_BUCKET` | Bucket adicional para cópia de imagens. | Opcional. A falha na cópia não interrompe o upload principal. |
@@ -631,19 +633,21 @@ As variáveis necessárias são:
 ```text
 S3_ENDPOINT
 S3_REGION
-S3_BUCKET
+S3_PRIVATE_BUCKET
+S3_PUBLIC_BUCKET
+S3_PUBLIC_URL
 S3_ACCESS_KEY_ID
 S3_SECRET_ACCESS_KEY
 ```
 
-O bucket principal deve permanecer privado. O banco guarda a chave do objeto, e o backend gera URLs temporárias para acesso.
+O bucket principal (`S3_PRIVATE_BUCKET`) deve permanecer privado. O banco guarda a chave do objeto, e o backend gera URLs temporárias para acesso. Só o `S3_PUBLIC_BUCKET` tem leitura anônima.
 
 Validades padrão:
 
 - Upload: 600 segundos.
 - Download: 3600 segundos.
 
-A variável `S3_BACKUP_BUCKET`, quando configurada, permite uma cópia adicional das imagens. A falha dessa cópia é registrada em log e não interrompe o upload principal.
+A variável `S3_BACKUP_BUCKET`, quando configurada, permite uma cópia adicional das imagens públicas (exceto avatares). A falha dessa cópia é registrada em log e não interrompe o upload principal.
 
 A retenção de mídias é executada pelo plugin `src/plugins/replay-retention.ts`. Em ambientes Vercel, o plugin não inicia o agendamento interno, pois a retenção deve ser executada pelo agendamento da plataforma.
 

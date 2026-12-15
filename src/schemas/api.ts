@@ -456,7 +456,8 @@ export const cameraCompositionBodySchema = z.object({
 }).strict()
 
 export const cameraFrameBodySchema = z.object({
-    imageUrl: sponsorBodySchema.shape.imageUrl,
+    // key devolvida por POST /uploads?context=frame; o objeto fica no bucket privado
+    imageKey: z.string().regex(/^images\/frames\/[A-Za-z0-9_-]+\.webp$/, 'Informe a key devolvida por POST /uploads?context=frame'),
     width: z.number().int().min(1).max(32767),
     height: z.number().int().min(1).max(32767),
 }).strict()
