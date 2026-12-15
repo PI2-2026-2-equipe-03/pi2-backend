@@ -622,7 +622,7 @@ expect((await app.inject({
     it('canDelete nos GET reflete quem o DELETE aceitaria', async () => {
         const otherManager = await account('gestorflag', '85911119999')
         await db.query(`INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco)
-            SELECT id_usuario,'Arena Flag','12345678903','Rua Teste' FROM usuario_auth WHERE id_auth=$1`, [otherManager.id])
+            SELECT id_usuario,'Arena Flag','55566677788','Rua Teste' FROM usuario_auth WHERE id_auth=$1`, [otherManager.id])
 
         const cases = [
             [manager, true],
