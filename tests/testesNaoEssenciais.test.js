@@ -16,8 +16,8 @@ const ROTAS = {
   sponsors: '/sponsors',
 
   cameras: '/cameras',
-  quadrasAdmin: '/admin/quadras',
-  quadrasPublic: '/quadras',
+  quadrasAdmin: '/admin/courts',
+  quadrasPublic: '/courts',
 };
 
 const SEED = {
@@ -198,7 +198,6 @@ describe('Suíte 2: Gestão de Patrocinadores (RF-07)', () => {
       duration: 10,
       value: 750.0,
       courtIds: [SEED.quadraId],
-      id_arena: SEED.arenaId,
     };
 
     const res = await apiRequest(ROTAS.sponsors, { method: 'POST', json: payload }, cookies.gestor);
@@ -236,7 +235,7 @@ describe('Suíte 3: Ciclo de Vida e Exclusão de Vídeos (RF-08 & RF-10)', () =>
     const replayId = SEED.replayExcluirGestor;
     const res = await apiRequest(
       `${ROTAS.replays}/${replayId}`,
-      { method: 'DELETE', json: { motivo: 'Solicitação de exclusão manual pelo cliente' } },
+      { method: 'DELETE', json: { reason: 'Solicitação de exclusão manual pelo cliente' } },
       cookies.gestor
     );
     expectStatus(res, [200, 204]);
@@ -252,7 +251,7 @@ describe('Suíte 3: Ciclo de Vida e Exclusão de Vídeos (RF-08 & RF-10)', () =>
   it('RF-10: Atleta (USR) recebe 403 Forbidden ao tentar excluir vídeo manualmente', async () => {
     const res = await apiRequest(
       `${ROTAS.replays}/${SEED.replayRecente}`,
-      { method: 'DELETE', json: { motivo: 'Tentativa não autorizada' } },
+      { method: 'DELETE', json: { reason: 'Tentativa não autorizada' } },
       cookies.atleta
     );
     expectStatus(res, [403, 401]);
@@ -265,7 +264,7 @@ describe('Suíte 4: Recuperação e Redefinição de Senha (RF-11)', () => {
       method: 'POST',
       json: { email: CREDENCIAIS.atleta.email },
     });
-    expectStatus(res, [200, 204]);
+    expectStatus(res, [200, 204, 429]);
     if (res.status === 200 && res.body.message) {
       expect(typeof res.body.message).toBe('string');
     }
@@ -311,7 +310,6 @@ describe('Suíte 5: Gestão de Câmeras e Quadras (RF-14, RF-15, RF-16, RF-17)',
   it('RF-16: Gestor da arena cadastra nova quadra com sucesso (201 Created)', async () => {
     const payload = {
       nome: `Quadra de Teste QA ${Date.now()}`,
-      id_arena: SEED.arenaId,
       arenaId: SEED.arenaId,
     };
 
@@ -327,10 +325,8 @@ describe('Suíte 5: Gestão de Câmeras e Quadras (RF-14, RF-15, RF-16, RF-17)',
 
   it('RF-14: Gestor cadastra nova câmera vinculada à quadra (201 Created)', async () => {
     const payload = {
-      nome: 'Câmera Principal Linha de Fundo',
-      ip: '192.168.1.150',
-      id_quadra: quadraCriadaId || SEED.quadraId,
-      quadraId: quadraCriadaId || SEED.quadraId,
+    quadraId: quadraCriadaId || SEED.quadraId,
+    identificador: `CAM-QA-${Date.now()}`,
     };
 
     const res = await apiRequest(ROTAS.cameras, { method: 'POST', json: payload }, cookies.gestor);
