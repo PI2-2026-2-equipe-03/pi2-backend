@@ -753,7 +753,7 @@ Status: `404 Not Found`
 
 Rotas do app, só para **administrador** (`requireRole("ADM")`): gestor e usuário recebem `403`, e sem sessão `401`. Diferente das demais rotas de câmera, que também aceitam o gestor. O contrato público usa inglês e camelCase; o banco e as rotas do agente usam português. O agente puxa a configuração a cada 10 minutos, então o editor grava e mostra "aguardando o agente" até `applied.version` alcançar `version`.
 
-Sem linha de composição, a câmera **herda** o padrão do agente (`inherited: true`, `version: null` e os campos com os valores padrão `9:16`, recorte `0.5/0.5/1`, `center`, `ondas`).
+Sem linha de composição, a câmera **herda** o padrão do agente (`inherited: true`, `version: null` e os campos com os valores padrão `16:9`, recorte `0.5/0.5/1`, `center`, `padrao`).
 
 ```json
 {

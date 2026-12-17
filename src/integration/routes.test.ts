@@ -1930,6 +1930,13 @@ describe('B7-02 — composição por câmera: migração 019', () => {
         expect(inheriting.rows[0].total).toBeGreaterThan(0)
     })
 
+    it('arte_fundo omitida recebe o default padrao (migração 021)', async () => {
+        const cameraId = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'MIG-DEFAULT') RETURNING id_camera`, [courtId])).rows[0].id_camera
+        const inserted = await db.query(`INSERT INTO camera_composicao(id_camera,proporcao) VALUES($1,'16:9') RETURNING arte_fundo`, [cameraId])
+        expect(inserted.rows[0].arte_fundo).toBe('padrao')
+        await db.query('DELETE FROM camera WHERE id_camera=$1', [cameraId])
+    })
+
     it('aceita duração de replay entre 1 e 120 s e recusa fora disso', async () => {
         const insert = (seconds: number) => db.query(
             `INSERT INTO replay(id_quadra,data_geracao,hora_geracao,duracao_segundos) VALUES($1,CURRENT_DATE,'09:00',$2) RETURNING duracao_segundos`,
@@ -2000,8 +2007,8 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         const response = await app.inject({ url: url(comp.cameraId), headers: bearer(adm.token) })
         expect(response.statusCode, response.body).toBe(200)
         expect(response.json().data).toEqual({
-            cameraId: comp.cameraId, inherited: true, aspectRatio: '9:16', crop: { x: 0.5, y: 0.5, zoom: 1 },
-            videoPosition: 'center', background: 'ondas', version: null, updatedAt: null, updatedBy: null,
+            cameraId: comp.cameraId, inherited: true, aspectRatio: '16:9', crop: { x: 0.5, y: 0.5, zoom: 1 },
+            videoPosition: 'center', background: 'padrao', version: null, updatedAt: null, updatedBy: null,
             applied: null, frame: null, agentLastSeenAt: null,
         })
         expect((await app.inject({ url: url(randomUUID()), headers: bearer(adm.token) })).statusCode).toBe(404)
@@ -2150,7 +2157,7 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         expect(removed.statusCode, removed.body).toBe(200)
         expect(removed.json().message).toEqual(expect.any(String))
         const after = (await app.inject({ url: url(comp.cameraId), headers })).json().data
-        expect(after).toMatchObject({ inherited: true, version: null, aspectRatio: '9:16', applied: null })
+        expect(after).toMatchObject({ inherited: true, version: null, aspectRatio: '16:9', background: 'padrao', applied: null })
         expect((await app.inject({ method: 'DELETE', url: url(comp.cameraId), headers })).statusCode).toBe(200)
         expect((await app.inject({ method: 'DELETE', url: url(randomUUID()), headers })).statusCode).toBe(404)
         expect((await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: valid })).json().data.version).toBe(1)

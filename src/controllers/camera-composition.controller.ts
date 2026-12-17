@@ -21,7 +21,7 @@ const erros = { 400: errorSchema, 401: errorSchema, 403: errorSchema, 404: error
 // Contrato público em inglês; banco e agente falam português.
 const POSITION_TO_DB = { center: "centro", high: "alto" } as const;
 const POSITION_FROM_DB = { centro: "center", alto: "high" } as const;
-const DEFAULTS = { aspectRatio: "9:16", x: 0.5, y: 0.5, zoom: 1, videoPosition: "center", background: "ondas" } as const;
+const DEFAULTS = { aspectRatio: "16:9", x: 0.5, y: 0.5, zoom: 1, videoPosition: "center", background: "padrao" } as const;
 
 const iso = (value: Date | string) => new Date(value).toISOString();
 const isoOrNull = (value: Date | string | null) => (value ? iso(value) : null);
