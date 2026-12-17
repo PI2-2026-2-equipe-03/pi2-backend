@@ -156,7 +156,7 @@ admin (front) ──PUT──► backend ◄──GET config (10 min)── agen
 ```
 
 1. O administrador grava a composição de uma câmera (`PUT /cameras/:id/composition`, só ADM). Cada gravação incrementa `versao`.
-2. O agente lê `camera.composicao` na configuração (`null` = herda o `config.json`: `aspect_ratio` ou `16:9`), aplica no recorte e confirma com `composition/applied { versao }`. O front mostra "aguardando o agente" até a versão aplicada alcançar a salva.
+2. O agente lê `camera.composicao` na configuração (`null` = usa o padrão do agente: `16:9` com a arte `padrao`, conforme a pi2-replay-agent#18), aplica no recorte e confirma com `composition/applied { versao }`. O front mostra "aguardando o agente" até a versão aplicada alcançar a salva.
 3. Para o editor não ficar cego, o agente envia um frame de referência por câmera: `frame-upload-url` → PUT do JPG no R2 → `frame/complete`. O administrador também pode subir um frame manual (`PUT /cameras/:id/frame`); vale o último dos dois. Um frame manual com menos de 24 h é preservado: o `frame/complete` do agente responde `ignorado: true` sem trocar a linha, e o agente retoma no ciclo seguinte. Substituir um frame manual (pelo admin ou pelo agente depois da janela) enfileira o objeto antigo em `object_deletion_job` para exclusão no bucket.
 4. Só a **câmera ativa** da quadra (a primeira por `identificador`) tem a composição aplicada; a de câmera inativa fica guardada.
 5. No `complete` do replay, o agente informa a duração real em `duracao_segundos` (1 a 120). Sem o campo, vale 30.
