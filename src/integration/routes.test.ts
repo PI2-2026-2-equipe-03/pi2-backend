@@ -619,6 +619,30 @@ expect((await app.inject({
     })
 
 
+    it('canDelete nos GET reflete quem o DELETE aceitaria', async () => {
+        const otherManager = await account('gestorflag', '85911119999')
+        await db.query(`INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco)
+            SELECT id_usuario,'Arena Flag','55566677788','Rua Teste' FROM usuario_auth WHERE id_auth=$1`, [otherManager.id])
+
+        const cases = [
+            [manager, true],
+            [otherManager, false],
+            [user, false],
+            [admin, true],
+        ] as const
+
+        for (const [who, expected] of cases) {
+            const detail = await app.inject({ url: `/api/replays/${availableId}`, headers: bearer(who.token) })
+            expect(detail.statusCode, detail.body).toBe(200)
+            expect(detail.json().data.canDelete).toBe(expected)
+
+            const list = await app.inject({ url: `/api/replays?courtId=${courtId}`, headers: bearer(who.token) })
+            expect(list.statusCode, list.body).toBe(200)
+            const item = list.json().data.find((row: { id: string }) => row.id === availableId)
+            expect(item.canDelete).toBe(expected)
+        }
+    })
+
     it('download diferencia UUID inválido, ausente, expirado e pendente', async () => {
         for (const [id, status] of [['x', 400], [randomUUID(), 404], [expiredId, 404], [pendingId, 422]] as const) {
             expect((await app.inject({ url: `/api/replays/${id}/download`, headers: bearer(user.token) })).statusCode).toBe(status)
