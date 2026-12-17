@@ -804,7 +804,7 @@ Rotas usadas pelo agente local (`agent-node`) instalado em cada arena. Os dados 
 
 | Método | Rota | Faz | Respostas |
 |---|---|---|---|
-| GET | `/api/agent/arenas/{codigo}/config` | Lista as quadras disponíveis da arena com a câmera ativa (`identificador` = canal do DVR) e os patrocinadores de cada quadra. A arena é identificada pelo código `ARENA-XXXX` | `200`, `400`, `403` |
+| GET | `/api/agent/arenas/{codigo}/config` | Devolve a arena (com a logo) e suas quadras disponíveis, com a câmera ativa (`identificador` = canal do DVR) e os patrocinadores de cada quadra. A arena é identificada pelo código `ARENA-XXXX` | `200`, `400`, `403` |
 | POST | `/api/agent/replays` | Cria o replay `pendente` com o horário do clique | `201` criado; `200` reenvio do mesmo clique; `400`; `403`; `404` quadra não encontrada; `422` quadra indisponível, intervalo de 10 s ou `pressed_at` fora da janela |
 | POST | `/api/agent/replays/{id}/upload-urls` | Gera URLs `PUT` pré-assinadas para o vídeo e a miniatura | `200`; `409` se não estiver `pendente` ou se expirou; `503` sem storage configurado |
 | POST | `/api/agent/replays/{id}/complete` | Confere o vídeo no R2, marca `disponivel` e grava metadados e log de gravação | `200` (idempotente); `409` vídeo ainda não chegou; `503` sem storage |
@@ -869,7 +869,7 @@ O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`
 
 ```json
 {
-  "arena": { "id_arena": "UUID", "codigo_arena": "ARENA-7K3P", "nome": "Arena Exemplo" },
+  "arena": { "id_arena": "UUID", "codigo_arena": "ARENA-7K3P", "nome": "Arena Exemplo", "foto_url": "https://..." },
   "quadras": [
     {
       "id_quadra": "UUID", "nome": "Quadra 1",
@@ -886,6 +886,8 @@ O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`
   ]
 }
 ```
+
+`arena.foto_url` é a URL pública da imagem da arena, que o agente exibe como logo no replay, ou `null` se a arena não tem imagem. Trocar ou remover a imagem em `PATCH /api/arenas/{id}` (`fotoUrl`) vale na leitura seguinte.
 
 `camera.composicao` é a composição da **câmera ativa** da quadra (a primeira ativa por `identificador`; a de câmera inativa fica guardada e só vale quando ela voltar a ser a ativa). `null` significa que a câmera herda o padrão do `config.json` do agente (`aspect_ratio`, ou `9:16`). Os campos de `composicao` seguem o banco, em português: `proporcao` (`9:16`, `4:5`, `1:1`, `4:3` ou `16:9`), `recorte` (`x` e `y` em `[0, 1]`, o centro do recorte como fração da largura e da altura do frame; `zoom` em `[1, 3]`), `posicao_video` (`centro` ou `alto`) e `arte_fundo` (`ondas`, `quadra`, `padrao` ou `liso`). Todos os números chegam como número, não como texto. O backend não confere se o recorte cabe no frame: o agente limita às bordas. `versao` cresce a cada gravação do administrador; o agente confirma a versão em uso em `composition/applied`.
 
