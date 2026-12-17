@@ -99,12 +99,12 @@ const keysOf = (r: AgentReplay) =>
 export async function agentController(app: FastifyInstance) {
   app.addHook('preHandler', requireAgent)
 
-  // Quadras disponíveis da arena com a câmera ativa (identificador = canal do DVR), a composição dela
+  // Arena com a logo (foto_url) e suas quadras disponíveis, com a câmera ativa (identificador = canal do DVR), a composição dela
   // (null = herda o config.json do agente) e os patrocinadores de cada quadra.
   // A arena é identificada pelo código (ARENA-XXXX); o UUID fica restrito às junções internas.
   app.get('/agent/arenas/:code/config', hidden, async request => {
     const { code } = parse(configParams, request.params)
-    const arena = await app.pg.query('SELECT id_arena, codigo_arena, nome FROM arena WHERE codigo_arena = $1', [code])
+    const arena = await app.pg.query('SELECT id_arena, codigo_arena, nome, foto_url FROM arena WHERE codigo_arena = $1', [code])
     const arenaId: string = arena.rows[0]?.id_arena ?? ''
     // Código inexistente ou de outra arena: 403, sem revelar se o código existe.
     assertAgentArena(request, arenaId)

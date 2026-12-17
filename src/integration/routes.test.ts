@@ -1532,7 +1532,7 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
         const response = await app.inject({ url: config, headers: agent() })
         expect(response.statusCode, response.body).toBe(200)
         const body = response.json()
-        expect(body.arena).toEqual({ id_arena: arenaId, codigo_arena: expect.stringMatching(/^ARENA-[2-9A-HJ-NP-Z]{4}$/), nome: 'Arena B302' })
+        expect(body.arena).toEqual({ id_arena: arenaId, codigo_arena: expect.stringMatching(/^ARENA-[2-9A-HJ-NP-Z]{4}$/), nome: 'Arena B302', foto_url: null })
         expect(body.quadras.find((q: { id_quadra: string }) => q.id_quadra === agentCourtId).camera).toEqual({ id_camera: cameraId, identificador: '1', composicao: null })
         expect((await db.query('SELECT ultimo_contato_em FROM agente WHERE id_arena=$1 AND ativo', [arenaId])).rows[0].ultimo_contato_em).not.toBeNull()
         expect((await app.inject({ url: config, headers: agent(otherToken) })).statusCode).toBe(403)
@@ -1580,6 +1580,19 @@ describe('Agente da arena — rotas /api/agent com storage simulado', () => {
 
         await db.query('DELETE FROM patrocinador WHERE id_patrocinador = ANY($1::uuid[])', [sponsors.map(s => s.id_patrocinador)])
         await db.query('DELETE FROM quadra WHERE id_quadra = $1', [plainCourtId])
+    })
+
+    it('config devolve a logo da arena e reflete a troca e a remoção feitas pelo PATCH', async () => {
+        const arenaOf = async () => (await app.inject({ url: config, headers: agent() })).json().arena
+        const withoutImage = await arenaOf()
+        expect(withoutImage.foto_url).toBeNull()
+
+        // Cadastro, troca e remoção: a leitura seguinte já traz o valor novo, sem alterar os demais campos.
+        for (const fotoUrl of ['https://cdn.exemplo/arena.webp', 'https://cdn.exemplo/arena-nova.webp', null]) {
+            const patch = await app.inject({ method: 'PATCH', url: `/api/arenas/${arenaId}`, headers: bearer(manager.token), payload: { fotoUrl } })
+            expect(patch.statusCode, patch.body).toBe(200)
+            expect(await arenaOf()).toEqual({ ...withoutImage, foto_url: fotoUrl })
+        }
     })
 
     it('config identifica a arena só pelo código e não revela códigos de outras arenas', async () => {
