@@ -480,6 +480,33 @@ expect((await app.inject('/api/arenas?limit=101')).statusCode).toBe(400)
         expect((await app.inject({ method: 'POST', url: '/api/sponsors', headers: bearer(user.token), payload })).statusCode).toBe(403)
         expect((await app.inject({ method: 'POST', url: '/api/sponsors', headers: bearer(manager.token), payload: { ...payload, name: 'Invasor', courtIds: ['40000000-0000-0000-0000-000000000001'] } })).statusCode).toBe(403)
     })
+    it('B7-07: patrocinadores só do gestor dono: ADM e USR 403 em todas as rotas, outro gestor 403 no alheio', async () => {
+        const created = await app.inject({ method: 'POST', url: '/api/sponsors', headers: bearer(manager.token),
+            payload: { name: 'Patrocínio B707', imageUrl: 'https://example.com/logo.png', duration: 10, value: 1500.5, courtIds: [courtId] } })
+        expect(created.statusCode, created.body).toBe(201)
+        const id = created.json().id as string
+        const outro = await account('outro-gestor-b707', '85966670001')
+        // 'user' global pode já ter virado gestor em testes anteriores: usa uma conta USR própria.
+        const atleta = await account('atleta-b707', '85966670002')
+        await db.query(`INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco)
+            SELECT id_usuario,'Outra Arena B707','12345678955','Rua Outra' FROM usuario_auth WHERE id_auth=$1`, [outro.id])
+        const routes = [
+            { method: 'GET', url: '/api/sponsors' }, { method: 'GET', url: `/api/sponsors/${id}` },
+            { method: 'PATCH', url: `/api/sponsors/${id}`, payload: { name: 'Invasor' } }, { method: 'DELETE', url: `/api/sponsors/${id}` },
+            { method: 'POST', url: '/api/sponsors', payload: { name: 'X', imageUrl: 'https://example.com/x.png', duration: 5, value: 1, courtIds: [courtId] } },
+        ] as const
+        for (const route of routes) for (const who of [admin, atleta]) {
+            expect((await app.inject({ ...route, headers: bearer(who.token) })).statusCode, `${route.method} ${route.url} ${who === admin ? 'ADM' : 'USR'}`).toBe(403)
+        }
+        for (const route of routes.slice(1, 4)) {
+            expect((await app.inject({ ...route, headers: bearer(outro.token) })).statusCode, `${route.method} outro gestor`).toBe(403)
+        }
+        const mine = await app.inject({ url: '/api/sponsors', headers: bearer(manager.token) })
+        expect(mine.json().data.map((item: { id: string }) => item.id)).toContain(id)
+        expect((await app.inject({ url: '/api/sponsors', headers: bearer(outro.token) })).json().data).toEqual([])
+        expect((await app.inject({ url: `/api/sponsors/${id}`, headers: bearer(manager.token) })).json().value).toBe(1500.5)
+        expect((await app.inject({ method: 'DELETE', url: `/api/sponsors/${id}`, headers: bearer(manager.token) })).statusCode).toBe(200)
+    })
     it('escala do patrocinador: padrão 1, valida o intervalo (0, 1] e pode ser editada', async () => {
         const base = { imageUrl: 'https://example.com/logo.png', duration: 10, value: 100, courtIds: [courtId] }
         const post = (payload: object) => app.inject({ method: 'POST', url: '/api/sponsors', headers: bearer(manager.token), payload })
@@ -1963,9 +1990,10 @@ describe('B7-02 — composição por câmera: migração 019', () => {
     })
 })
 
-describe('B7-02 — rotas de composição e frame do admin', () => {
+describe('B7-02/B7-07 — rotas de composição e frame do gestor dono', () => {
     let adm: { id: string; token: string }
     let cli: { id: string; token: string }
+    let outro: { id: string; token: string }
     let usr: { id: string; token: string }
     let comp: { arenaId: string; courtId: string; cameraId: string; otherCameraId: string }
     const url = (id: string, path = 'composition') => `/api/cameras/${id}/${path}`
@@ -1976,12 +2004,15 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         adm = await account('adm-composicao', '85966660001')
         cli = await account('cli-composicao', '85966660002')
         usr = await account('usr-composicao', '85966660003')
+        outro = await account('outro-composicao', '85966660004')
         await db.query(`INSERT INTO administrador(id_usuario) SELECT id_usuario FROM usuario_auth WHERE id_auth=$1`, [adm.id])
         await db.query(`INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco)
             SELECT id_usuario,'Arena Composição','98765432100','Rua Teste' FROM usuario_auth WHERE id_auth=$1`, [cli.id])
+        await db.query(`INSERT INTO gestor_arena(id_usuario,razao_social,cpf,endereco)
+            SELECT id_usuario,'Outra Arena','98765432111','Rua Outra' FROM usuario_auth WHERE id_auth=$1`, [outro.id])
         // Arena própria: o agentLastSeenAt não depende dos agentes criados (e revogados) pelas outras suítes.
         const ownArenaId = (await db.query(`INSERT INTO arena(id_gestor,nome,cidade,endereco)
-            SELECT id_gestor,'Arena Composição','Fortaleza','Rua 3' FROM arena WHERE id_arena=$1 RETURNING id_arena`, [arenaId])).rows[0].id_arena
+            SELECT id_usuario,'Arena Composição','Fortaleza','Rua 3' FROM usuario_auth WHERE id_auth=$1 RETURNING id_arena`, [cli.id])).rows[0].id_arena
         const courtId = (await db.query(`INSERT INTO quadra(id_arena,nome) VALUES($1,'Quadra Composição') RETURNING id_quadra`, [ownArenaId])).rows[0].id_quadra
         const [cameraId, otherCameraId] = (await db.query(
             `INSERT INTO camera(id_quadra,identificador) VALUES($1,'COMP-1'),($1,'COMP-2') RETURNING id_camera`, [courtId])).rows.map(row => row.id_camera)
@@ -1989,7 +2020,7 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
     })
     afterAll(() => { vi.restoreAllMocks(); clearS3Env() })
 
-    it('exige ADM nas quatro rotas: sem sessão 401, CLI e USR 403', async () => {
+    it('só o gestor dono acessa as quatro rotas: sem sessão 401, ADM/USR/outro gestor 403, dono 200', async () => {
         const routes = [
             { method: 'GET', url: url(comp.cameraId) },
             { method: 'PUT', url: url(comp.cameraId), payload: valid },
@@ -1998,31 +2029,34 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         ] as const
         for (const route of routes) {
             expect((await app.inject(route)).statusCode, `${route.method} ${route.url} sem sessão`).toBe(401)
-            for (const who of [cli, usr]) expect((await app.inject({ ...route, headers: bearer(who.token) })).statusCode, `${route.method} ${route.url}`).toBe(403)
+            for (const who of [adm, usr, outro]) expect((await app.inject({ ...route, headers: bearer(who.token) })).statusCode, `${route.method} ${route.url}`).toBe(403)
         }
-        expect((await app.inject({ url: url(comp.cameraId), headers: bearer(adm.token) })).statusCode).toBe(200)
+        // 403 do outro gestor não pode ter gravado nada; câmera inexistente segue 404.
+        expect((await db.query('SELECT 1 FROM camera_composicao WHERE id_camera=$1', [comp.cameraId])).rowCount).toBe(0)
+        expect((await app.inject({ url: url(randomUUID()), headers: bearer(outro.token) })).statusCode).toBe(404)
+        expect((await app.inject({ url: url(comp.cameraId), headers: bearer(cli.token) })).statusCode).toBe(200)
     })
 
     it('câmera sem linha herda: inherited true, version null e padrões', async () => {
-        const response = await app.inject({ url: url(comp.cameraId), headers: bearer(adm.token) })
+        const response = await app.inject({ url: url(comp.cameraId), headers: bearer(cli.token) })
         expect(response.statusCode, response.body).toBe(200)
         expect(response.json().data).toEqual({
             cameraId: comp.cameraId, inherited: true, aspectRatio: '16:9', crop: { x: 0.5, y: 0.5, zoom: 1 },
             videoPosition: 'center', background: 'padrao', version: null, updatedAt: null, updatedBy: null,
             applied: null, frame: null, agentLastSeenAt: null,
         })
-        expect((await app.inject({ url: url(randomUUID()), headers: bearer(adm.token) })).statusCode).toBe(404)
-        expect((await app.inject({ url: url('nao-e-uuid'), headers: bearer(adm.token) })).statusCode).toBe(400)
+        expect((await app.inject({ url: url(randomUUID()), headers: bearer(cli.token) })).statusCode).toBe(404)
+        expect((await app.inject({ url: url('nao-e-uuid'), headers: bearer(cli.token) })).statusCode).toBe(400)
     })
 
     it('PUT cria a versão 1, incrementa a cada gravação e devolve números (não strings)', async () => {
-        const headers = bearer(adm.token)
+        const headers = bearer(cli.token)
         const created = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: valid })
         expect(created.statusCode, created.body).toBe(200)
         expect(created.json().data).toMatchObject({
             cameraId: comp.cameraId, inherited: false, aspectRatio: '4:5', crop: { x: 0.42, y: 0.55, zoom: 1.25 },
             videoPosition: 'high', background: 'quadra', version: 1, applied: null,
-            updatedBy: { id: expect.any(String), name: 'adm-composicao' },
+            updatedBy: { id: expect.any(String), name: 'cli-composicao' },
         })
         const again = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: { ...valid, expectedVersion: 1, aspectRatio: '1:1', videoPosition: 'center' } })
         expect(again.json().data).toMatchObject({ version: 2, aspectRatio: '1:1', videoPosition: 'center' })
@@ -2031,7 +2065,7 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
     })
 
     it('dois PUT com o mesmo expectedVersion: o segundo recebe 409 VERSION_CONFLICT e nada é gravado', async () => {
-        const headers = bearer(adm.token)
+        const headers = bearer(cli.token)
         const first = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: { ...valid, expectedVersion: 2, background: 'liso' } })
         expect(first.statusCode, first.body).toBe(200)
         const second = await app.inject({ method: 'PUT', url: url(comp.cameraId), headers, payload: { ...valid, expectedVersion: 2, background: 'padrao' } })
@@ -2047,13 +2081,13 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
     })
 
     it('duas gravações simultâneas com o mesmo expectedVersion resultam em 200 e 409', async () => {
-        const headers = bearer(adm.token)
+        const headers = bearer(cli.token)
         const responses = await Promise.all([1, 2].map(n => app.inject({ method: 'PUT', url: url(comp.otherCameraId), headers, payload: { ...valid, crop: { x: n / 10, y: 0.5, zoom: 1 } } })))
         expect(responses.map(item => item.statusCode).sort()).toEqual([200, 409])
     })
 
     it('valida cada campo (faixa, casas decimais, lista fechada) e exige todos', async () => {
-        const headers = bearer(adm.token)
+        const headers = bearer(cli.token)
         const bad: Record<string, unknown>[] = [
             { ...valid, aspectRatio: '2:1' }, { ...valid, videoPosition: 'centro' }, { ...valid, background: 'neon' },
             { ...valid, crop: { x: -0.1, y: 0.5, zoom: 1 } }, { ...valid, crop: { x: 1.01, y: 0.5, zoom: 1 } },
@@ -2086,7 +2120,7 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         const sign = vi.spyOn(storage, 'presignGet').mockImplementation(async key => `https://r2.test.invalid/${key}?assinatura`)
         const env = { ...process.env }
         Object.assign(process.env, s3Env)
-        const headers = bearer(adm.token)
+        const headers = bearer(cli.token)
         const put = (cameraId: string, payload: object) => app.inject({ method: 'PUT', url: url(cameraId, 'frame'), headers, payload })
         try {
             const response = await put(comp.cameraId, { imageKey: 'images/frames/f.webp', width: 1920, height: 1080 })
@@ -2115,7 +2149,7 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         const sign = vi.spyOn(storage, 'presignGet').mockResolvedValue('https://r2.test.invalid/assinada')
         const env = { ...process.env }
         Object.assign(process.env, s3Env)
-        const headers = bearer(adm.token)
+        const headers = bearer(cli.token)
         const cameraId = (await db.query(`INSERT INTO camera(id_quadra,identificador) VALUES($1,'B7-M') RETURNING id_camera`, [comp.courtId])).rows[0].id_camera
         const queued = async (key: string) => (await db.query('SELECT motivo FROM object_deletion_job WHERE chave_objeto=$1', [key])).rows
         try {
@@ -2145,14 +2179,14 @@ describe('B7-02 — rotas de composição e frame do admin', () => {
         // Dois agentes ativos e um inativo mais recente: vale o máximo só dos ativos.
         await db.query(`INSERT INTO agente(id_arena,token_hash,ativo,ultimo_contato_em) VALUES
             ($1,repeat('a',64),true,'2026-12-01T10:00:00Z'),($1,repeat('b',64),true,'2026-12-02T10:00:00Z'),($1,repeat('c',64),false,'2026-12-03T10:00:00Z')`, [comp.arenaId])
-        const response = await app.inject({ url: url(comp.cameraId), headers: bearer(adm.token) })
+        const response = await app.inject({ url: url(comp.cameraId), headers: bearer(cli.token) })
         expect(response.json().data.frame).toMatchObject({ url: 'https://r2.test.invalid/frames/assinada', source: 'agent' })
         expect(sign).toHaveBeenCalledWith(key, undefined)
         expect(response.json().data.agentLastSeenAt).toBe('2026-12-02T10:00:00.000Z')
     })
 
     it('DELETE volta a herdar, é idempotente e recomeçar a composição reinicia a versão em 1', async () => {
-        const headers = bearer(adm.token)
+        const headers = bearer(cli.token)
         const removed = await app.inject({ method: 'DELETE', url: url(comp.cameraId), headers })
         expect(removed.statusCode, removed.body).toBe(200)
         expect(removed.json().message).toEqual(expect.any(String))
