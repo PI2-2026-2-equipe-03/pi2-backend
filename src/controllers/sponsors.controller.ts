@@ -19,16 +19,14 @@ const COLS = `p.id_patrocinador AS id, p.nome AS name, p.foto_url AS "imageUrl",
 
 async function quemSou(app: FastifyInstance, authId: string) {
     const r = await app.pg.query(
-        `SELECT ua.id_usuario AS id, p.codigo FROM usuario_auth ua
-     JOIN usuario u ON u.id_usuario = ua.id_usuario
-     JOIN perfil p ON p.id_perfil = u.id_perfil WHERE ua.id_auth = $1`, [authId])
-    return r.rows[0] as { id: string; codigo: 'ADM' | 'CLI' | 'USR' }
+        `SELECT id_usuario AS id FROM usuario_auth WHERE id_auth = $1`, [authId])
+    return r.rows[0] as { id: string }
 }
 
 export async function sponsorsController(app: FastifyInstance) {
     const r = app.withTypeProvider<ZodTypeProvider>()
     const erros = { 400: errorSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema, 409: errorSchema }
-    const pre = { ...docOnly, preHandler: [requireAuth, requireRole('CLI', 'ADM')] }
+    const pre = { ...docOnly, preHandler: [requireAuth, requireRole('CLI')] }
 
     r.get('/sponsors', {
         ...pre,
@@ -40,8 +38,8 @@ export async function sponsorsController(app: FastifyInstance) {
         const me = await quemSou(app, request.authUser!.id)
         const result = await app.pg.query(
             `SELECT ${COLS} FROM patrocinador p
-       WHERE ($1::uuid IS NULL OR p.id_gestor = $1) ORDER BY p.nome, p.id_patrocinador`,
-            [me.codigo === 'ADM' ? null : me.id])
+       WHERE p.id_gestor = $1 ORDER BY p.nome, p.id_patrocinador`,
+            [me.id])
         return { data: result.rows }
     })
 
@@ -57,12 +55,12 @@ export async function sponsorsController(app: FastifyInstance) {
         const result = await app.pg.query(`SELECT ${COLS}, p.id_gestor FROM patrocinador p WHERE p.id_patrocinador = $1`, [id])
         if (!result.rowCount) throw new HttpError(404, 'Patrocinador não encontrado')
         const { id_gestor, ...sponsor } = result.rows[0]
-        if (me.codigo === 'CLI' && id_gestor !== me.id) throw new HttpError(403, 'Você não tem permissão para acessar este patrocinador')
+        if (id_gestor !== me.id) throw new HttpError(403, 'Você não tem permissão para acessar este patrocinador')
         return sponsor
     })
 
     r.post('/sponsors', {
-        ...docOnly, preHandler: [requireAuth, requireRole('CLI', 'ADM')],
+        ...docOnly, preHandler: [requireAuth, requireRole('CLI')],
         schema: {
             tags: ['sponsors'], summary: 'Cadastrar patrocinador', security,
             body: sponsorBodySchema,
@@ -107,7 +105,7 @@ export async function sponsorsController(app: FastifyInstance) {
             const found = await client.query('SELECT id_gestor FROM patrocinador WHERE id_patrocinador = $1 FOR UPDATE', [id])
             if (!found.rowCount) throw new HttpError(404, 'Patrocinador não encontrado')
             const gestorId = found.rows[0].id_gestor
-            if (me.codigo === 'CLI' && gestorId !== me.id) throw new HttpError(403, 'Você não tem permissão para gerenciar este patrocinador')
+            if (gestorId !== me.id) throw new HttpError(403, 'Você não tem permissão para gerenciar este patrocinador')
 
             if (body.courtIds) {
                 const courts = await client.query(
@@ -141,7 +139,7 @@ export async function sponsorsController(app: FastifyInstance) {
         const me = await quemSou(app, request.authUser!.id)
         const found = await app.pg.query('SELECT id_gestor FROM patrocinador WHERE id_patrocinador = $1', [id])
         if (!found.rowCount) throw new HttpError(404, 'Patrocinador não encontrado')
-        if (me.codigo === 'CLI' && found.rows[0].id_gestor !== me.id) throw new HttpError(403, 'Você não tem permissão para gerenciar este patrocinador')
+        if (found.rows[0].id_gestor !== me.id) throw new HttpError(403, 'Você não tem permissão para gerenciar este patrocinador')
         await app.pg.query('DELETE FROM patrocinador WHERE id_patrocinador = $1', [id])
         return { message: 'Patrocinador excluído com sucesso' }
     })
