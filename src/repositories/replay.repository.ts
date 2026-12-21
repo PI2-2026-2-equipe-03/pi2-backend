@@ -10,9 +10,19 @@ export async function criarReplay(db: Db, courtId: string, sponsors: unknown[] =
     try {
         const { rows } = await db.query(
             `WITH t AS (SELECT clock_timestamp() AS stamp)
- INSERT INTO replay AS r (id_quadra, data_geracao, hora_geracao, status, duracao_segundos, patrocinadores, criado_em, expira_em)
- SELECT $1, stamp::date, stamp::time, 'pendente', 30, $2::jsonb, stamp, stamp + INTERVAL '168 hours' FROM t
- RETURNING ${COLS}`,
+INSERT INTO replay AS r
+  (id_quadra, data_geracao, hora_geracao, status, duracao_segundos, patrocinadores, criado_em, expira_em)
+SELECT
+  $1,
+  (stamp AT TIME ZONE 'America/Fortaleza')::date,
+  (stamp AT TIME ZONE 'America/Fortaleza')::time,
+  'pendente',
+  30,
+  $2::jsonb,
+  stamp,
+  stamp + INTERVAL '168 hours'
+FROM t
+RETURNING ${COLS}`,
             [courtId, JSON.stringify(sponsors)])
         return rows[0]
     } catch (e) { mapDbError(e) }

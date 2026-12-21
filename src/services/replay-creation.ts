@@ -85,10 +85,19 @@ export async function createReplay(pool: Pool, input: CreateReplayInput): Promis
     )
     const inserted = await client.query(
       `WITH recorded AS (SELECT COALESCE($3::timestamptz, clock_timestamp()) AS stamp)
-       INSERT INTO replay AS r
-         (id_quadra, data_geracao, hora_geracao, status, duracao_segundos, patrocinadores, criado_em, expira_em)
-       SELECT $1, stamp::date, stamp::time, 'pendente', 30, $2::jsonb, stamp, stamp + INTERVAL '168 hours' FROM recorded
-       RETURNING ${REPLAY_FIELDS}`,
+INSERT INTO replay AS r
+  (id_quadra, data_geracao, hora_geracao, status, duracao_segundos, patrocinadores, criado_em, expira_em)
+SELECT
+  $1,
+  (stamp AT TIME ZONE 'America/Fortaleza')::date,
+  (stamp AT TIME ZONE 'America/Fortaleza')::time,
+  'pendente',
+  30,
+  $2::jsonb,
+  stamp,
+  stamp + INTERVAL '168 hours'
+FROM recorded
+RETURNING ${REPLAY_FIELDS}`,
       [input.courtId, JSON.stringify(sponsors.rows), stamp],
     )
     await client.query('COMMIT')
