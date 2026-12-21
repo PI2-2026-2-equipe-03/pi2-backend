@@ -1,5 +1,5 @@
-// Composição do replay por câmera e frame de referência (issue #99). Só o administrador edita:
-// o gestor (CLI) e o usuário recebem 403, ao contrário das demais rotas de câmera.
+// Composição do replay por câmera e frame de referência (issue #99). Só o gestor (CLI) dono da arena
+// da câmera acessa (B7-07): administrador, usuário e outro gestor recebem 403, ao contrário das demais rotas de câmera.
 // Sem linha em camera_composicao a câmera herda o padrão do agente (inherited: true).
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -15,7 +15,7 @@ import { enqueueObjectDeletion } from "../services/object-deletion.js";
 import { toMediaUrl } from "../services/storage.js";
 
 const security: { [key: string]: string[] }[] = [{ bearerAuth: [] }, { cookieAuth: [] }];
-const pre = { preHandler: [requireAuth, requireRole("ADM")] };
+const pre = { preHandler: [requireAuth, requireRole("CLI")] };
 const erros = { 400: errorSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema };
 
 // Contrato público em inglês; banco e agente falam português.
@@ -69,9 +69,14 @@ export async function loadComposition(db: Db, cameraId: string) {
 export async function cameraCompositionController(app: FastifyInstance) {
     const r = app.withTypeProvider<ZodTypeProvider>();
 
-    async function ensureCamera(id: string) {
-        const found = await app.pg.query("SELECT 1 FROM camera WHERE id_camera = $1", [id]);
+    // 404 antes de 403, como nas demais rotas de câmera; a posse vem de arena.id_gestor.
+    async function ensureOwnCamera(id: string, authId: string) {
+        const found = await app.pg.query(
+            `SELECT EXISTS(SELECT 1 FROM usuario_auth ua WHERE ua.id_usuario = a.id_gestor AND ua.id_auth = $2) AS owner
+               FROM camera c JOIN quadra q ON q.id_quadra = c.id_quadra JOIN arena a ON a.id_arena = q.id_arena
+              WHERE c.id_camera = $1`, [id, authId]);
         if (!found.rowCount) throw new HttpError(404, "Câmera não encontrada", "NOT_FOUND");
+        if (!found.rows[0].owner) throw new HttpError(403, "Você não tem permissão para gerenciar esta câmera");
     }
 
     r.get("/cameras/:id/composition", {
@@ -80,6 +85,7 @@ export async function cameraCompositionController(app: FastifyInstance) {
             response: { 200: data(cameraCompositionSchema), ...erros } },
     }, async request => {
         const { id } = parse(replayParams, request.params);
+        await ensureOwnCamera(id, request.authUser!.id);
         return { data: await loadComposition(app.pg, id) };
     });
 
@@ -90,8 +96,8 @@ export async function cameraCompositionController(app: FastifyInstance) {
             response: { 200: data(cameraCompositionSchema), ...erros, 409: errorSchema } },
     }, async request => {
         const { id } = parse(replayParams, request.params);
+        await ensureOwnCamera(id, request.authUser!.id);
         const body = parse(cameraCompositionBodySchema, request.body);
-        await ensureCamera(id);
         const values = [id, body.aspectRatio, body.crop.x, body.crop.y, body.crop.zoom,
             POSITION_TO_DB[body.videoPosition], body.background, request.authUser!.id];
         const author = "(SELECT id_usuario FROM usuario_auth WHERE id_auth = $8)";
@@ -117,7 +123,7 @@ export async function cameraCompositionController(app: FastifyInstance) {
             params: replayParams, response: { 200: messageSchema, 401: errorSchema, 403: errorSchema, 404: errorSchema } },
     }, async request => {
         const { id } = parse(replayParams, request.params);
-        await ensureCamera(id);
+        await ensureOwnCamera(id, request.authUser!.id);
         await app.pg.query("DELETE FROM camera_composicao WHERE id_camera = $1", [id]);
         return { message: "Composição removida; a câmera volta a herdar o padrão do agente" };
     });
@@ -128,8 +134,8 @@ export async function cameraCompositionController(app: FastifyInstance) {
             params: replayParams, body: cameraFrameBodySchema, response: { 200: data(cameraCompositionSchema), ...erros } },
     }, async request => {
         const { id } = parse(replayParams, request.params);
+        await ensureOwnCamera(id, request.authUser!.id);
         const body = parse(cameraFrameBodySchema, request.body);
-        await ensureCamera(id);
         // Transação: trava a linha atual com FOR UPDATE e enfileira o objeto do frame manual
         // substituído antes do upsert (o DELETE do cascade não se aplica aqui).
         const client = await app.pg.connect();
