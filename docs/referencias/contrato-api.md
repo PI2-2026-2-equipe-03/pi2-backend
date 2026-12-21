@@ -13,15 +13,16 @@ A tabela abaixo relaciona os endpoints definidos no contrato da API com os requi
 | GET | `/manager/metrics` | RF-04 | Métricas para o cliente/gestor |
 | POST | `/replays` | RF-05 / RF-09 | Grava o replay e associa quadra, data e horário |
 | GET | `/replays/{id}/download` | RF-06 | Download de vídeo |
-| POST | `/sponsors` | RF-07 | Cadastro de patrocinadores |
+| GET / POST | `/sponsors` | RF-07 | Listagem e cadastro de patrocinadores (só gestor: administrador e usuário recebem `403`) |
+| GET / PATCH / DELETE | `/sponsors/{id}` | RF-07 | Consulta, edição e exclusão de patrocinador (só o gestor dono) |
 | DELETE | `/replays/{id}` | RF-10 | Exclusão manual de vídeos |
 | POST | `/auth/forgot-password` | RF-11 | Solicitação de recuperação de senha |
 | POST | `/manager-requests` | RF-12 | Solicitação de cadastro como gestor de quadra |
 | POST | `/arenas/{id}/agent-token` | — | Geração do token do agente da arena (administrador) |
 | DELETE | `/arenas/{id}/agent-token` | — | Revogação do token do agente da arena (administrador) |
 | GET | `/arenas/agent-tokens` | — | Arenas com o status do token do agente (administrador) |
-| GET / PUT / DELETE | `/cameras/{id}/composition` | — | Composição do replay por câmera: proporção, recorte, posição do vídeo e arte de fundo (administrador) |
-| PUT | `/cameras/{id}/frame` | — | Frame de referência enviado manualmente para o editor de composição (administrador) |
+| GET / PUT / DELETE | `/cameras/{id}/composition` | — | Composição do replay por câmera: proporção, recorte, posição do vídeo e arte de fundo (gestor dono da arena) |
+| PUT | `/cameras/{id}/frame` | — | Frame de referência enviado manualmente para o editor de composição (gestor dono da arena) |
 
 Observação: o RF-08 define a exclusão automática dos vídeos após 7 dias. Como esse comportamento é executado internamente pelo sistema, ele não foi representado como um endpoint público específico neste contrato.
 
@@ -749,9 +750,9 @@ Status: `404 Not Found`
 }
 ```
 
-## Composição do replay por câmera (administrador)
+## Composição do replay por câmera (gestor dono da arena)
 
-Rotas do app, só para **administrador** (`requireRole("ADM")`): gestor e usuário recebem `403`, e sem sessão `401`. Diferente das demais rotas de câmera, que também aceitam o gestor. O contrato público usa inglês e camelCase; o banco e as rotas do agente usam português. O agente puxa a configuração a cada 10 minutos, então o editor grava e mostra "aguardando o agente" até `applied.version` alcançar `version`.
+Rotas do app, só para o **gestor (`CLI`) dono da arena** da câmera (`requireRole("CLI")` mais checagem de posse via `arena.id_gestor`): administrador, usuário e outro gestor recebem `403`, câmera inexistente `404` e sem sessão `401`. Diferente das demais rotas de câmera, que também aceitam o administrador. O contrato público usa inglês e camelCase; o banco e as rotas do agente usam português. O agente puxa a configuração a cada 10 minutos, então o editor grava e mostra "aguardando o agente" até `applied.version` alcançar `version`.
 
 Sem linha de composição, a câmera **herda** o padrão do agente (`inherited: true`, `version: null` e os campos com os valores padrão `16:9`, recorte `0.5/0.5/1`, `center`, `padrao`).
 
@@ -792,7 +793,7 @@ Corpo do `PUT /cameras/{id}/composition` (todos os campos são obrigatórios, é
 
 - `aspectRatio`: `9:16`, `4:5`, `1:1`, `4:3` ou `16:9`. `videoPosition`: `center` ou `high`. `background`: `ondas`, `quadra`, `padrao` ou `liso`. Valor fora da lista retorna `400`.
 - `crop.x` e `crop.y` em `[0, 1]` com até 3 casas decimais; `crop.zoom` em `[1, 3]` com até 2 casas. O backend não confere se o recorte cabe no frame.
-- `expectedVersion` é a `version` que o editor carregou, ou `null` quando a câmera estava herdando. É obrigatório mesmo quando vale `null`. Se não bater com a versão atual, nada é gravado e a resposta é `409` com `{ "error": { "code": "VERSION_CONFLICT", "message": "..." } }`: dois administradores não se sobrescrevem em silêncio. A conferência e a gravação são uma só instrução SQL, então gravações simultâneas resultam em um `200` e um `409`.
+- `expectedVersion` é a `version` que o editor carregou, ou `null` quando a câmera estava herdando. É obrigatório mesmo quando vale `null`. Se não bater com a versão atual, nada é gravado e a resposta é `409` com `{ "error": { "code": "VERSION_CONFLICT", "message": "..." } }`: duas pessoas não se sobrescrevem em silêncio. A conferência e a gravação são uma só instrução SQL, então gravações simultâneas resultam em um `200` e um `409`.
 
 ## Agente da arena
 
@@ -889,7 +890,7 @@ O `{codigo}` é o código da arena (`ARENA-XXXX`, só maiúsculas e sem `0`, `O`
 
 `arena.foto_url` é a URL pública da imagem da arena, que o agente exibe como logo no replay, ou `null` se a arena não tem imagem. Trocar ou remover a imagem em `PATCH /api/arenas/{id}` (`fotoUrl`) vale na leitura seguinte.
 
-`camera.composicao` é a composição da **câmera ativa** da quadra (a primeira ativa por `identificador`; a de câmera inativa fica guardada e só vale quando ela voltar a ser a ativa). `null` significa que a câmera herda o padrão do `config.json` do agente (`aspect_ratio`, ou `9:16`). Os campos de `composicao` seguem o banco, em português: `proporcao` (`9:16`, `4:5`, `1:1`, `4:3` ou `16:9`), `recorte` (`x` e `y` em `[0, 1]`, o centro do recorte como fração da largura e da altura do frame; `zoom` em `[1, 3]`), `posicao_video` (`centro` ou `alto`) e `arte_fundo` (`ondas`, `quadra`, `padrao` ou `liso`). Todos os números chegam como número, não como texto. O backend não confere se o recorte cabe no frame: o agente limita às bordas. `versao` cresce a cada gravação do administrador; o agente confirma a versão em uso em `composition/applied`.
+`camera.composicao` é a composição da **câmera ativa** da quadra (a primeira ativa por `identificador`; a de câmera inativa fica guardada e só vale quando ela voltar a ser a ativa). `null` significa que a câmera herda o padrão do `config.json` do agente (`aspect_ratio`, ou `9:16`). Os campos de `composicao` seguem o banco, em português: `proporcao` (`9:16`, `4:5`, `1:1`, `4:3` ou `16:9`), `recorte` (`x` e `y` em `[0, 1]`, o centro do recorte como fração da largura e da altura do frame; `zoom` em `[1, 3]`), `posicao_video` (`centro` ou `alto`) e `arte_fundo` (`ondas`, `quadra`, `padrao` ou `liso`). Todos os números chegam como número, não como texto. O backend não confere se o recorte cabe no frame: o agente limita às bordas. `versao` cresce a cada gravação do gestor; o agente confirma a versão em uso em `composition/applied`.
 
 `patrocinadores` lista os patrocinadores vinculados à quadra, ordenados por nome, para o agente aplicar os logos como marca d'água no replay. Quadra sem patrocinador devolve `[]`, e patrocinador sem logo vem com `foto_url: null`. `duracao` é o tempo, em segundos (1 a 30), que a logo fica visível no replay, e `escala` é a fração (0 a 1) do tamanho máximo que ela ocupa, mantendo a proporção (padrão `1`).
 
@@ -943,7 +944,7 @@ Erros: `403` câmera de outra arena, `404` câmera inexistente, `503 STORAGE_UNA
 
 ### POST /api/agent/cameras/{id}/frame/complete
 
-Entrada: `{ "largura": 1920, "altura": 1080, "capturado_em": "2026-12-01T10:00:00.000Z" }`. Confere o objeto no armazenamento e registra o frame como o mais recente da câmera (`origem = 'agente'`; vale o último, agente ou upload manual do administrador). Saída (`200`): `{ "capturado_em": "..." }`. Exceção: se o frame atual é manual com menos de 24 h (o administrador enviou para ver algo agora), o agente não o substitui e a resposta traz `{ "capturado_em": "...", "ignorado": true, "motivo": "frame_manual_recente" }` — campos extras que o agente pode ignorar; o objeto dele (`frames/<arena>/<camera>.jpg`, chave fixa) não acumula no bucket. Ao substituir um frame manual, o objeto antigo (`images/frames/…`) é enfileirado em `object_deletion_job` para exclusão assíncrona. Erros: `400` corpo inválido, `403`, `404`, `409` objeto ainda ausente (o agente repete), `422` `capturado_em` mais de 5 minutos no futuro.
+Entrada: `{ "largura": 1920, "altura": 1080, "capturado_em": "2026-12-01T10:00:00.000Z" }`. Confere o objeto no armazenamento e registra o frame como o mais recente da câmera (`origem = 'agente'`; vale o último, agente ou upload manual do gestor). Saída (`200`): `{ "capturado_em": "..." }`. Exceção: se o frame atual é manual com menos de 24 h (o gestor enviou para ver algo agora), o agente não o substitui e a resposta traz `{ "capturado_em": "...", "ignorado": true, "motivo": "frame_manual_recente" }` — campos extras que o agente pode ignorar; o objeto dele (`frames/<arena>/<camera>.jpg`, chave fixa) não acumula no bucket. Ao substituir um frame manual, o objeto antigo (`images/frames/…`) é enfileirado em `object_deletion_job` para exclusão assíncrona. Erros: `400` corpo inválido, `403`, `404`, `409` objeto ainda ausente (o agente repete), `422` `capturado_em` mais de 5 minutos no futuro.
 
 ### POST /api/agent/cameras/{id}/composition/applied
 

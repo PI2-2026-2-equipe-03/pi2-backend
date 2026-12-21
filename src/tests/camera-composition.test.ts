@@ -5,7 +5,7 @@ import { cameraCompositionController } from "../controllers/camera-composition.c
 import { registerErrorHandler } from "../http/errors.js";
 
 vi.mock("../middlewares/require-auth.js", () => ({
-  requireAuth: async (request: { authUser?: { id: string } }) => { request.authUser = { id: "auth-adm" }; },
+  requireAuth: async (request: { authUser?: { id: string } }) => { request.authUser = { id: "auth-cli" }; },
 }));
 vi.mock("../middlewares/require-role.js", () => ({ requireRole: () => async () => {} }));
 
@@ -24,8 +24,8 @@ async function criarApp(query: ReturnType<typeof vi.fn>) {
 }
 
 describe("PUT /cameras/:id/composition (pg falso)", () => {
-  it("recusa corpo sem expectedVersion ou com valor fora da faixa, sem tocar no banco", async () => {
-    const query = vi.fn();
+  it("recusa corpo sem expectedVersion ou com valor fora da faixa, sem gravar (só a consulta de posse)", async () => {
+    const query = vi.fn().mockResolvedValue({ rowCount: 1, rows: [{ owner: true }] });
     const app = await criarApp(query);
     const { expectedVersion: _omit, ...semVersao } = valid;
     for (const payload of [semVersao, { ...valid, crop: { x: 1.5, y: 0.5, zoom: 1 } }, { ...valid, aspectRatio: "2:1" }, { ...valid, videoPosition: "alto" }]) {
@@ -33,13 +33,14 @@ describe("PUT /cameras/:id/composition (pg falso)", () => {
       expect(response.statusCode).toBe(400);
       expect(response.json().error.code).toBe("VALIDATION_ERROR");
     }
-    expect(query).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(query.mock.calls.every(([sql]) => /^\s*SELECT EXISTS/.test(sql))).toBe(true);
     await app.close();
   });
 
   it("responde 409 VERSION_CONFLICT quando o UPDATE condicional não afeta linha, em uma só gravação", async () => {
     const query = vi.fn()
-      .mockResolvedValueOnce({ rowCount: 1, rows: [{}] })   // câmera existe
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ owner: true }] })   // câmera existe e é do gestor
       .mockResolvedValueOnce({ rowCount: 0, rows: [] });    // UPDATE ... WHERE versao = $9
     const app = await criarApp(query);
     const response = await app.inject({ method: "PUT", url: `/cameras/${CAMERA}/composition`, payload: valid });
@@ -55,7 +56,7 @@ describe("PUT /cameras/:id/composition (pg falso)", () => {
 
   it("usa INSERT ... ON CONFLICT DO NOTHING quando expectedVersion é null", async () => {
     const query = vi.fn()
-      .mockResolvedValueOnce({ rowCount: 1, rows: [{}] })
+      .mockResolvedValueOnce({ rowCount: 1, rows: [{ owner: true }] })
       .mockResolvedValueOnce({ rowCount: 0, rows: [] });
     const app = await criarApp(query);
     const response = await app.inject({ method: "PUT", url: `/cameras/${CAMERA}/composition`, payload: { ...valid, expectedVersion: null } });
@@ -67,7 +68,7 @@ describe("PUT /cameras/:id/composition (pg falso)", () => {
 
 describe("GET /cameras/:id/composition (pg falso)", () => {
   it("converte NUMERIC e traduz a posição do vídeo para o contrato público", async () => {
-    const query = vi.fn().mockResolvedValue({ rowCount: 1, rows: [{
+    const query = vi.fn().mockResolvedValueOnce({ rowCount: 1, rows: [{ owner: true }] }).mockResolvedValueOnce({ rowCount: 1, rows: [{
       cameraId: CAMERA, inherited: false, proporcao: "4:5", x: 0.42, y: 0.55, zoom: 1.25, posicao_video: "alto", arte_fundo: "ondas",
       versao: 2, atualizado_em: new Date("2026-12-01T10:00:00Z"), updatedById: null, updatedByName: null,
       versao_aplicada: 1, aplicada_em: new Date("2026-12-01T11:00:00Z"),
@@ -82,6 +83,34 @@ describe("GET /cameras/:id/composition (pg falso)", () => {
       applied: { version: 1, at: "2026-12-01T11:00:00.000Z" },
       frame: { url: "https://cdn.exemplo/f.jpg", source: "manual", width: 1920, height: 1080 },
     });
+    await app.close();
+  });
+});
+
+describe("posse da câmera (pg falso)", () => {
+  it("outro gestor recebe 403 em GET, PUT, DELETE e PUT frame, sem gravar nada", async () => {
+    const query = vi.fn().mockResolvedValue({ rowCount: 1, rows: [{ owner: false }] });
+    const app = await criarApp(query);
+    const routes = [
+      { method: "GET", url: `/cameras/${CAMERA}/composition` },
+      { method: "PUT", url: `/cameras/${CAMERA}/composition`, payload: valid },
+      { method: "DELETE", url: `/cameras/${CAMERA}/composition` },
+      { method: "PUT", url: `/cameras/${CAMERA}/frame`, payload: { imageKey: "images/frames/x.webp", width: 1920, height: 1080 } },
+    ] as const;
+    for (const route of routes) {
+      const response = await app.inject(route);
+      expect(response.statusCode, `${route.method} ${route.url}`).toBe(403);
+    }
+    // só a consulta de posse; nenhuma escrita
+    expect(query).toHaveBeenCalledTimes(routes.length);
+    expect(query.mock.calls.every(([sql]) => /^\s*SELECT EXISTS/.test(sql))).toBe(true);
+    await app.close();
+  });
+
+  it("câmera inexistente continua 404", async () => {
+    const query = vi.fn().mockResolvedValue({ rowCount: 0, rows: [] });
+    const app = await criarApp(query);
+    expect((await app.inject(`/cameras/${CAMERA}/composition`)).statusCode).toBe(404);
     await app.close();
   });
 });
