@@ -24,9 +24,10 @@ const trustedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173')
 
 const crossSiteCookies = process.env.NODE_ENV === 'production'
 
-// 30 days with a 1-day sliding window: the session survives browser close
-// when the user asked to be remembered; each use pushes the expiry forward.
-export const SESSION_EXPIRES_IN = 60 * 60 * 24 * 30
+// 7 days with a 1-day sliding window: the session survives browser close
+// when the user asked to be remembered; each day of use pushes the expiry forward.
+// a session that is not remembered follows rn-06 instead (see require-auth.ts)
+export const SESSION_EXPIRES_IN = 60 * 60 * 24 * 7
 export const SESSION_UPDATE_AGE = 60 * 60 * 24
 
 export const auth = betterAuth({

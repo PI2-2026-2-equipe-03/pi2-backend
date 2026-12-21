@@ -892,10 +892,29 @@ expect((await app.inject({
         headers: bearer(expiringUser.token),
     })).statusCode).toBe(401)
 })
-    it('rejeita inatividade acima de 30 minutos mesmo com expiração absoluta no futuro', async () => {
-        const idle = await account('inativo', '85911117777')
-        await db.query(`UPDATE "session" SET "updatedAt"=now()-INTERVAL '31 minutes',"expiresAt"=now()+INTERVAL '1 hour' WHERE token=$1`, [idle.token])
-        expect((await app.inject({ url: '/api/replays', headers: bearer(idle.token) })).statusCode).toBe(401)
+    it('sessão lembrada (padrão) não expira por inatividade', async () => {
+        const remembered = await account('lembrado', '85911117777')
+        await db.query(`UPDATE "session" SET "updatedAt"=now()-INTERVAL '31 minutes' WHERE token=$1`, [remembered.token])
+        expect((await app.inject({ url: '/api/replays', headers: bearer(remembered.token) })).statusCode).toBe(200)
+    })
+    it('RN-06: sessão sem lembrar de mim expira após 30 minutos parada e o uso renova o prazo', async () => {
+        const email = 'inativo@b302.example'
+        expect((await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'inativo', email, phone: '85911117778', password } })).statusCode).toBe(201)
+        const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password, rememberMe: false } })
+        expect(login.statusCode, login.body).toBe(200)
+        // the dont_remember cookie is what marks the session as not remembered
+        expect(login.cookies.some(c => c.name.endsWith('dont_remember'))).toBe(true)
+        const cookie = { cookie: login.cookies.map(c => `${c.name}=${c.value}`).join('; ') }
+        const token = login.json().token as string
+        const idleFor = (interval: string) => db.query(`UPDATE "session" SET "updatedAt"=now()-$2::interval WHERE token=$1`, [token, interval])
+
+        await idleFor('20 minutes')
+        expect((await app.inject({ url: '/api/replays', headers: cookie })).statusCode).toBe(200)
+        const { rows } = await db.query(`SELECT extract(epoch FROM now()-"updatedAt") AS idle FROM "session" WHERE token=$1`, [token])
+        expect(Number(rows[0].idle)).toBeLessThan(60)
+
+        await idleFor('31 minutes')
+        expect((await app.inject({ url: '/api/replays', headers: cookie })).statusCode).toBe(401)
     })
     it('bloqueia após cinco falhas por e-mail/IP e não aceita senha correta durante bloqueio', async () => {
         await account('bloqueio', '85911115555')
